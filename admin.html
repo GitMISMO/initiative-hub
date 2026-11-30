@@ -542,6 +542,16 @@ a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
 }
 .ver{display:block;padding:8px 12px 2px;font-size:11px;line-height:1.3;color:rgba(255,255,255,.62);font-variant-numeric:tabular-nums}@media(max-width:860px){.ver{display:none}}
 .arch{border-top:1px solid var(--line-2,#d5e2ed);padding:12px 14px;display:flex;flex-direction:column;gap:8px}.arch-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.arch-h i{font-style:normal;font-size:11.5px;font-weight:600;padding:0 7px;border-radius:4px;background:rgba(116,191,235,.18)}.arch-h span{font-size:12.5px;opacity:.78}.arch-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line-2,#d5e2ed);border-radius:6px}.arch-row .pn{display:flex;flex-direction:column;min-width:0}.arch-row .pn small{opacity:.78}.arch-row .btn{margin-left:auto}
+/* System Health (CN-008) */
+.nx .hl-figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:16px}
+.nx .hl-fig{background:var(--card,#fff);border:1px solid var(--line,#D5E2ED);border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.nx .hl-fig span{font-size:12px;font-weight:600;color:var(--ink-2)}.nx .hl-fig b{font-size:22px;line-height:1.2;color:var(--ink)}.nx .hl-fig small{font-size:12.5px;color:var(--ink-2)}
+.nx .hl-fig.bad b{color:var(--bad)}
+.nx .hl-h{font-size:15px;margin:22px 0 10px;color:var(--ink)}
+.nx .hl-t td,.nx .hl-t th{text-align:left !important;vertical-align:top}
+.nx .hl-t td:nth-child(3){min-width:260px;color:var(--ink-2)}
+.nx .hl-stamp{font-size:12.5px;color:var(--ink-2);margin:12px 0 0}
+@media (max-width:900px){ .nx .hl-figs{grid-template-columns:repeat(2,minmax(0,1fr))} }
 </style>
 <script src="version-stamp.js" defer></script>
 </head>
@@ -627,7 +637,9 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>
       <span>Activity</span></button><button type="button" data-view="usage" data-hq="usage" title="Claude usage">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-4M12 16V7M17 16v-6"/></svg>
-      <span>Claude usage</span></button></nav>
+      <span>Claude usage</span></button><button type="button" data-view="health" data-hq="health" title="System Health">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+      <span>System Health</span></button></nav>
   </div>
   <div class="foot">
     <button class="theme-btn" id="themeBtn" type="button"></button>
@@ -752,6 +764,8 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   <div id="bgForm"></div><div id="bgList"><div class="nx-empty">Loading requests…</div></div></section>
 <section class="view nx" id="view-usage" hidden><div class="nx-bar"><div class="grow"><h1>Claude usage</h1><div class="sub">What each tool spends asking Claude, through the relay’s one key. Costs are estimates from Anthropic’s list prices; the Claude Console’s bill is the authority.</div></div><span class="act-stamp" id="useStamp" role="status"></span><select id="useMonth" aria-label="Month"></select><button type="button" class="btn" id="useRefresh">Refresh</button></div>
   <div id="useBody"><div class="nx-empty">Loading usage…</div></div></section>
+<section class="view nx" id="view-health" hidden><div class="nx-bar"><div class="grow"><h1>System Health</h1><div class="sub">Whether the Initiative Hub is saving, what it last received from the systems it connects to, and anything that failed.</div></div></div>
+  <div id="hlBody"><div class="nx-empty">Checking…</div></div></section>
 <section class="view nx" id="view-security" hidden><div class="nx-bar"><div class="grow"><h1>Security</h1><div class="sub">What protects MISMO Resources: how people sign in, what each person can reach, and what is recorded. Settings that can change show their current state.</div></div></div>
   <div id="secBody"></div></section>
 <section class="view nx" id="view-activity" hidden><div class="nx-bar"><div class="grow"><h1>Activity</h1><div class="sub">Every change to people and access, and every sign-in event: who did it, and when.</div></div><span class="act-stamp" id="actStamp" role="status"></span><button type="button" class="btn" id="actRefresh">Refresh</button><button type="button" class="btn" id="actCsv">Export CSV</button></div>
@@ -1622,11 +1636,11 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   document.body.classList.add('next');
   /* Relay request 9 is deployed (Oct 9, 2026): Activity is on. Requests (break glass, View as) follows when its page is built. */
   const ACT_ON = true, REQ_ON = true;
-  Object.assign(VIEWS, { tools:'view-tools', usage:'view-usage', security:'view-security' }, ACT_ON ? { activity:'view-activity' } : {}, REQ_ON ? { requests:'view-requests' } : {});
+  Object.assign(VIEWS, { tools:'view-tools', usage:'view-usage', security:'view-security', health:'view-health' }, ACT_ON ? { activity:'view-activity' } : {}, REQ_ON ? { requests:'view-requests' } : {});
   if (!REQ_ON) document.querySelectorAll('.rail [data-view="requests"]').forEach(b => { b.hidden = true; });
   if (!ACT_ON) { const rec = document.querySelector('.rail [data-view="activity"]'); if (rec) { rec.hidden = true; if (rec.closest('.railgrp')) rec.closest('.railgrp').hidden = true; } }
-  Object.assign(HASH, { tools:'tools', requests:'requests', activity:'activity', usage:'usage', security:'security' });
-  Object.assign(SEARCH, { tools:'Search tools', requests:'Search requests', activity:'Search activity', usage:'Search tools', security:'Search security' });
+  Object.assign(HASH, { tools:'tools', requests:'requests', activity:'activity', usage:'usage', security:'security', health:'health' });
+  Object.assign(SEARCH, { tools:'Search tools', requests:'Search requests', activity:'Search activity', usage:'Search tools', security:'Search security', health:'Search' });
   let secFilter = 'all', flagFilter = '', pickerOpen = false, soOpen = null, toolSel = null, toolOpen = {};
   const AV = ['#2C74A6','#0B7268','#7A5AC8','#B5650B','#C1666B','#5B8C6C'];
   const avh = (name, s) => { s = s || 30; let h = 0; for (const c of String(name || '')) h += c.charCodeAt(0);
@@ -1648,7 +1662,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     const diff = Math.round((day(now) - day(d)) / 864e5), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     return 'Last signed in ' + (diff === 0 ? 'today at ' + time : diff === 1 ? 'yesterday at ' + time : d.toLocaleDateString([], { month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' }) + ' at ' + time);
   }
-  function renderCurrent(){ if (view === 'people') renderAccess(); else if (view === 'tools') renderTools(); else if (view === 'types') renderTypes(); else if (view === 'arch') renderArch(); else if (view === 'fac') renderFac(); else if (view === 'activity') renderActivity(); else if (view === 'requests') renderRequests(); else if (view === 'usage') renderUsage(); else if (view === 'security') renderSecurity(); }
+  function renderCurrent(){ if (view === 'health') renderHealth(); else if (view === 'people') renderAccess(); else if (view === 'tools') renderTools(); else if (view === 'types') renderTypes(); else if (view === 'arch') renderArch(); else if (view === 'fac') renderFac(); else if (view === 'activity') renderActivity(); else if (view === 'requests') renderRequests(); else if (view === 'usage') renderUsage(); else if (view === 'security') renderSecurity(); }
   /* Changed means different from what was loaded (or last saved): add a tool and take it away again, and it's back to
      No changes, with no warning on leaving (Perry, 8 Oct 2026). A change the console made itself on loading (pending)
      still needs its save. Keys sorted, so the order things were added in doesn't count. */
@@ -1869,6 +1883,73 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
      Access and Account entries carry their changes (person, tool or field, before, after); the rest are View as,
      Break glass and Sign-in events. Platform administrators only (the relay refuses anyone else). ===== */
   const RELAY_URL = 'https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws';
+  /* ===== System Health (CN-008; Perry approved the Safety Net canvas, 30 Nov 2026). Whether the Initiative Hub is
+     saving, what it last received from the systems it connects to (rows from the MISMO Connections Map) and anything
+     that failed. It only reads: the relay's version, GitHub's public record of this repository's checks, the public
+     meeting schedule and tool list, and the work requests file through the relay. Checked at most once a minute. ===== */
+  const hl = { at: 0, html: '' };
+  const RELAY_RELEASES = { '1ce1cf15': 'Request 11', '03c23dd0': 'Request 12' };
+  const hlAgo = t => { const d = t ? new Date(t) : null; if (!d || isNaN(d)) return '\u2014'; const m = Math.round((Date.now() - d) / 6e4);
+    if (m < 2) return 'Just now'; if (m < 60) return m + ' minutes ago'; if (m < 36 * 60) return Math.round(m / 60) + ' hours ago';
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); };
+  const hlGet = url => Promise.race([fetch(url, { cache: 'no-store' }), new Promise((_, no) => setTimeout(() => no(new Error('no answer in 15 seconds')), 15000))])
+    .then(r => { if (!r.ok) throw new Error('answered ' + r.status); return r; });
+  function renderHealth(){
+    $('hlBody').innerHTML = hl.html || '<div class="nx-empty">Checking\u2026</div>';
+    if (Date.now() - hl.at < 60000) return;
+    hl.at = Date.now();
+    loadHealth().then(h => { hl.html = h; if (view === 'health') $('hlBody').innerHTML = h; })
+      .catch(e => { hl.at = 0; if (view === 'health') $('hlBody').innerHTML = `<div class="nx-empty">System Health could not be checked (${esc(e.message || e)}). Try again in a minute.</div>`; });
+  }
+  async function loadHealth(){
+    const tok = RS && RS.token && RS.token();
+    const [relay, checks, sched, tools, reqs] = await Promise.allSettled([
+      hlGet(RELAY_URL + '/version').then(r => r.json()),
+      hlGet('https://api.github.com/repos/GitMISMO/initiative-hub/actions/workflows/checks.yml/runs?per_page=50').then(r => r.json()),
+      hlGet('/meeting-trackers/schedule.json').then(r => r.json().then(j => ({ j, mod: r.headers.get('last-modified') }))),
+      hlGet('/assets/tools.json').then(r => ({ mod: r.headers.get('last-modified') })),
+      tok ? fetch(RELAY_URL + '/hub-requests/data/requests', { cache: 'no-store', headers: { Authorization: 'Bearer ' + tok } }).then(r => r.ok ? r.json() : Promise.reject(new Error('answered ' + r.status)))
+          : Promise.reject(new Error('not signed in'))]);
+    const st = (cls, t) => `<span class="sec-st ${cls}">${esc(t)}</span>`;
+    const ok = x => x.status === 'fulfilled';
+    /* saving: the relay answers, and which release it is running */
+    const fp = ok(relay) ? String(relay.value.sha256 || '').slice(0, 8) : '';
+    const rel = fp ? (RELAY_RELEASES[fp] || 'Release ' + fp) : '';
+    /* the automatic checks on every change */
+    const runs = ok(checks) ? (checks.value.workflow_runs || []) : [];
+    const last = runs.find(r => r.status === 'completed');
+    const month = Date.now() - 30 * 864e5, failed = runs.filter(r => r.conclusion === 'failure' && Date.parse(r.created_at) >= month).length;
+    /* connections */
+    const docs = ok(reqs) ? (((reqs.value.data || {}).docs) || {}) : null;
+    const list = docs ? Object.values(docs) : [];
+    const stages = list.map(r => r.mms && (r.mms.updatedAt || r.mms.since)).filter(Boolean).sort();
+    const toMms = list.filter(r => r.wr && ['approved', 'assigned', 'potential'].includes(r.status));
+    const unfiled = toMms.filter(r => !(r.mms && (r.mms.id || r.mms.wr)) && Date.now() - Date.parse(r.decidedAt || r.updatedAt || r.createdAt || 0) > 36e5);
+    const schedAt = ok(sched) ? (sched.value.j.updated || sched.value.j.generated || sched.value.mod) : null;
+    const rows = [
+      ['In', 'Meeting Trackers', 'Meeting times for every workgroup, for the calendar and each overview', 'Every day', ok(sched) ? hlAgo(schedAt) : '\u2014',
+        !ok(sched) ? ['bad', 'Not Arriving'] : (schedAt && Date.now() - Date.parse(schedAt) > 36 * 36e5 ? ['off', 'Late'] : ['on', 'On Time'])],
+      ['In', 'MMS', 'Where each work request stands in the MMS (its stage), kept on the request; the Hub doesn\u2019t show it yet', 'When a stage changes', docs ? hlAgo(stages[stages.length - 1]) : '\u2014',
+        !docs ? ['bad', 'Couldn\u2019t Read'] : stages.length ? ['part', 'Arriving'] : ['wait', 'Nothing Yet']],
+      ['In', 'Forms and shared pages', 'The tool list People & Access offers', 'When a tool changes', ok(tools) ? hlAgo(tools.value.mod) : '\u2014', ok(tools) ? ['on', 'On Time'] : ['bad', 'Not Arriving']],
+      ['Out', 'MMS', 'Approved work requests with a WR#, which the MMS files once at Approved \u2013 Set Up', 'The MMS reads every 5 minutes', docs ? toMms.length + ' approved' : '\u2014',
+        !docs ? ['bad', 'Couldn\u2019t Read'] : unfiled.length ? ['off', unfiled.length + ' Not Filed After an Hour'] : ['on', 'All Filed']],
+      ['Out', 'Team HQ', 'The home page\u2019s numbers, for the Initiative Hub tile', 'When Team HQ opens', '\u2014', ['wait', 'Not Recorded']]];
+    const onTime = rows.filter(r => r[5][0] === 'on' || r[5][0] === 'part').length, counted = rows.filter(r => r[5][0] !== 'wait').length;
+    const fig = (label, big, sub, cls) => `<div class="hl-fig${cls ? ' ' + cls : ''}"><span>${esc(label)}</span><b>${esc(big)}</b><small>${esc(sub)}</small></div>`;
+    const figs = '<div class="hl-figs">' +
+      fig('Saving', ok(relay) ? 'Working' : 'Not Answering', ok(relay) ? 'Through the save relay, ' + rel + '.' : 'The save relay didn\u2019t answer: ' + relay.reason.message + '.', ok(relay) ? '' : 'bad') +
+      fig('Automatic Checks', last ? (last.conclusion === 'success' ? 'Passing' : 'Failing') : '\u2014', last ? 'Every change is checked. Last: ' + hlAgo(last.updated_at || last.created_at) + ' (' + String(last.head_sha).slice(0, 7) + ').' : 'GitHub\u2019s record couldn\u2019t be read.', last && last.conclusion !== 'success' ? 'bad' : '') +
+      fig('Connections on Time', counted ? onTime + ' of ' + counted : '\u2014', 'Each one below says when it last arrived.') +
+      fig('Failed Checks', ok(checks) ? String(failed) : '\u2014', 'In the last 30 days.', failed ? 'bad' : '') + '</div>';
+    const table = '<div class="sec-card card2 use-card"><table class="use-t hl-t"><thead><tr><th>Direction</th><th>System</th><th>What</th><th>Expected</th><th>Last</th><th>Status</th></tr></thead><tbody>' +
+      rows.map(r => `<tr><td>${st(r[0] === 'In' ? 'part' : '', r[0])}</td><td><b>${esc(r[1])}</b></td><td>${esc(r[2])}</td><td>${esc(r[3])}</td><td>${esc(r[4])}</td><td>${st(r[5][0], r[5][1])}</td></tr>`).join('') + '</tbody></table></div>';
+    const fails = '<div class="sec-card card2" style="margin-top:14px"><h2>Failures</h2><div class="sec-row"><div><b>' + (ok(checks) ? (failed ? failed + ' failed check' + (failed === 1 ? '' : 's') + ' in the last 30 days' : 'No failed checks in the last 30 days') : 'GitHub\u2019s record couldn\u2019t be read') + '</b>' +
+      '<p>A failed check stops nothing that\u2019s live; it means a change needs fixing before it is trusted. Jobs and pages that fail are also logged by the Failure Watcher, which looks every 30 minutes.</p></div>' +
+      (ok(checks) ? `<a class="btn sm" href="https://github.com/GitMISMO/initiative-hub/actions/workflows/checks.yml" target="_blank" rel="noopener">Open the Checks</a>` : '') + '</div></div>';
+    const stamp = `<p class="hl-stamp">Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Opening System Health again after a minute checks again.</p>`;
+    return figs + '<h2 class="hl-h">Connections</h2>' + table + fails + stamp;
+  }
   const act = { entries: null, at: 0, loading: false, err: '', kind: 'all', q: '', range: 30, open: {} };
   /* The relay rebuilds the history on each request (5-10 s cold: Perry, 9 Oct 2026), so the last record is kept for
      this browser session and shown at once, marked Updating, while a fresh one loads; and it's fetched quietly as the

@@ -2,6 +2,7 @@
 
 One line per change people would notice, newest first.
 
+- 2026-11-30: System Health in the Admin Console (under Record): whether saving works and which relay release is running, whether the automatic checks pass, each connection in and out with when it last arrived, and failed checks in the last 30 days (CN-008).
 - 2026-11-30: People & Access archives an account instead of removing it: from the save on, they can't sign in to any tool, their access is kept, and Bring Back in the Archived list puts everything as it was (CN-008).
 - 2026-11-30: A version stamp at the foot of the left menu on every page (when the page was published and its fingerprint), and a How It Connects section in Help: what the Hub reads, what it sends and what drives what (CN-008).
 - 2026-11-30: People & Access works on a phone: one card per person that opens in place with their tools A to Z, a plain list of choices for each, search at the top, 10 people a page, controls easy to tap and Save Access pinned to the bottom while there are changes (Jonna's request, Nov 28).
