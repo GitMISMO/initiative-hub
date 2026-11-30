@@ -1,0 +1,67 @@
+name: Publish
+
+# The Initiative Hub's one-step publish (BUILD-STANDARDS.md, CN-008; approved on the Safety Net canvas, 30 Nov 2026).
+#   main -> the live Hub, resources.mismo.org/initiative-hub/
+#   test -> the test copy, resources.mismo.org/initiative-hub/test/ (a yellow bar; it never saves)
+# A change goes to the test branch first and is checked there; publishing it is one step, test onto main
+# (git push origin test:main). Rolling back is one step too: revert the publish on main, or run this workflow by hand
+# with live_ref set to the last good commit. _dev/build-site.py decides what is published from each branch.
+
+on:
+  push:
+    branches: [main, test]
+  workflow_dispatch:
+    inputs:
+      live_ref:
+        description: 'What the live Hub is published from (a branch or commit; main unless rolling back)'
+        required: false
+        default: main
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.live_ref || 'main' }}
+          path: live
+      - uses: actions/checkout@v4
+        with:
+          ref: test
+          path: test
+      - name: Build the live Hub and the test copy
+        run: python3 live/_dev/build-site.py live test _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Check the live Hub and the test copy answer
+        run: |
+          for u in https://resources.mismo.org/initiative-hub/ https://resources.mismo.org/initiative-hub/test/; do
+            code=000
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              code=$(curl -s -o /tmp/page -w '%{http_code}' "$u?check=$GITHUB_RUN_ID")
+              if [ "$code" = 200 ] && grep -q '<title>MISMO Initiative Hub</title>' /tmp/page; then break; fi
+              sleep 15
+            done
+            echo "$u answered $code"
+            [ "$code" = 200 ] || exit 1
+          done
+          curl -s "https://resources.mismo.org/initiative-hub/test/?check=$GITHUB_RUN_ID" | grep -q 'TEST_COPY' || { echo 'The test copy is missing its save guard.'; exit 1; }
+          if curl -s "https://resources.mismo.org/initiative-hub/?check=$GITHUB_RUN_ID" | grep -q 'TEST_COPY'; then echo 'The live Hub has the test-copy guard.'; exit 1; fi
+          echo 'Both answer; the guard is only on the test copy.'
