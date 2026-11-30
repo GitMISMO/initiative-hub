@@ -510,6 +510,36 @@ a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
 .rail nav .count,.pill,.nx .chip,.nx .tag,.nx .lv,.nx button.more,.nx .act-kinds .f,.nx .act-tag,.rail .bg-count{border-radius:4px}
 .railfind input,.rail nav button,.theme-btn,.nx .seg,.nx .lvsel,.nx .give,.nx .act-filters input[type=search],.nx .act-filters select,.nx .bg-form select,.nx .bg-form textarea,.nx #useMonth,.nx .prow2 input[type=date]{border-radius:4px}
 
+/* People & Access on a phone (Jonna, Nov 28, 2026; Perry, Nov 30): one card per person that opens in place, tools
+   A to Z, a plain list of choices for each, search at the top, 10 people a page, every control 44px tall, and Save
+   pinned to the bottom while there are changes. Nothing here changes the laptop layout. */
+.nx .ppl-q,.nx .ppl-pager,.ppl-savebar{display:none}
+@media (max-width:640px){
+  .nx .ppl-q{display:flex;align-items:center;gap:8px;min-height:44px;margin:0 0 12px;padding:0 12px;border:1px solid var(--line-2,#D5E2ED);border-radius:4px;background:var(--surface)}
+  .nx .ppl-q input{flex:1 1 auto;min-width:0;min-height:42px;border:0;outline:0;background:transparent;font:inherit;font-size:16px;color:inherit}
+  #view-people .two{display:block}
+  #view-people .plist .phead{display:none}
+  #view-people .prow{min-height:60px}
+  #view-people .plist .panel2{width:auto;position:static;max-height:none;margin:0;border-radius:0;border-left:0;border-right:0;box-shadow:none}
+  #view-people .seg{flex-wrap:wrap;max-width:100%}
+  #view-people .seg button,#view-people .btn,#view-people .chip,#view-people .give,#view-people summary.btn,#view-people .menu-list button{min-height:44px}
+  #view-people input[type=date]{min-height:44px}
+  #view-people .trow2{min-height:52px;flex-wrap:wrap}
+  #view-people .lvsel{min-height:44px;min-width:132px;font-size:16px}
+  #view-people .trow2 .x,#view-people .trow2 .xgap{display:none}
+  .nx .ppl-pager{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px}
+  .nx .ppl-pager span{font-size:13px;color:var(--ink2,var(--ink));font-variant-numeric:tabular-nums}
+  .ppl-savebar.on{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:50;align-items:center;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom,0px));background:var(--surface);color:var(--ink);border-top:1px solid var(--line);box-shadow:0 -6px 18px rgba(16,27,51,.18)}
+  .ppl-savebar .st{flex:1 1 auto;min-width:0;font-size:13px;font-weight:600}
+  .ppl-savebar .btn{min-height:44px;white-space:nowrap}
+  body.ppl-dirty .nx-main{padding-bottom:84px}
+  /* the pinned bar does Discard and Save on a phone, so the top row keeps only the title and Add */
+  #view-people > .nx-bar{flex-wrap:wrap}
+  #view-people > .nx-bar .grow{flex:1 1 100%}
+  #view-people #accStatus,#view-people #accReload,#view-people #accSave{display:none}
+  /* the card opens under the person's own name, so it doesn't repeat it */
+  #view-people .plist .panel2 .ph .av2,#view-people .plist .panel2 .ph .pn b,#view-people .plist .panel2 .ph .pn small:not(.lastin){display:none}
+}
 </style>
 </head>
 <body class="out">
@@ -624,9 +654,11 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
         </div>
       </div>
   <div id="accReady" hidden>
+    <label class="ppl-q"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input type="search" id="pplQ" placeholder="Find a Person by Name or Email" aria-label="Find a person by name or email" autocomplete="off"></label>
     <div class="nx-bar" id="pplChips" style="margin-bottom:12px"></div>
     <div class="two" id="accList"></div>
-  </div></section>
+  </div>
+  <div class="ppl-savebar" id="pplSaveBar" role="region" aria-label="Unsaved access changes"><span class="st" id="pplSaveText">Unsaved changes</span><button class="btn" type="button" data-ppl-discard>Discard</button><button class="btn g" type="button" data-acc-save>Save Access</button></div></section>
 <section class="view nx" id="view-tools" hidden>
   <div class="nx-bar"><div class="grow"><h1>Tools</h1><div class="sub">Every tool on MISMO Resources and who can open it. Grouped tools start folded.</div></div><span class="st topst" id="accStatus2">No changes</span><button class="btn g" type="button" data-acc-save disabled>Save Access</button></div>
   <div class="err" id="accErr2" hidden role="alert" style="margin-bottom:12px"></div>
@@ -774,6 +806,8 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   function viewFromHash(){ const h = location.hash.slice(1); return Object.keys(HASH).find(k => HASH[k] === h) || 'people'; }
   document.querySelectorAll('.rail [data-view]').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
   $('railQ').addEventListener('input', () => { query = $('railQ').value.trim().toLowerCase(); renderCurrent(); });
+  /* the same search, at the top of People on a phone, where the menu's search box is folded away */
+  if ($('pplQ')) $('pplQ').addEventListener('input', () => { $('railQ').value = $('pplQ').value; query = $('pplQ').value.trim().toLowerCase(); renderCurrent(); });
   const matches = (...parts) => !query || parts.some(p => String(p || '').toLowerCase().includes(query));
 
   /* ---------- opening: the shared sign-in decides who gets in ---------- */
@@ -825,7 +859,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   }
 
   /* ---------- helpers ---------- */
-  function setStatus(id, state, text){ setStatus0(id, state, text); if (id === 'accStatus' && $('accStatus2')) { $('accStatus2').className = $('accStatus').className; $('accStatus2').textContent = $('accStatus').textContent; } }
+  function setStatus(id, state, text){ setStatus0(id, state, text); if (id === 'accStatus') syncSaveBar(); if (id === 'accStatus' && $('accStatus2')) { $('accStatus2').className = $('accStatus').className; $('accStatus2').textContent = $('accStatus').textContent; } }
   function setStatus0(id, state, text){
     const el = $(id);
     el.textContent = text || (state === 'dirty' ? 'Unsaved changes' : 'No changes');
@@ -1625,8 +1659,19 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     if (!edit && !vw) return '<span class="muted">No tools yet</span>';
     return `<b>${edit + vw}</b> <span class="muted">tools</span>${edit ? ` <span class="muted">\u00b7</span> ${edit} edit` : ''}${vw ? ` <span class="muted">\u00b7</span> ${vw} view` : ''}`;
   }
+  /* People & Access on a phone: the layout below 641px wide (Nov 30, 2026) */
+  const PHONE = window.matchMedia('(max-width:640px)'), PPL_PER = 10;
+  let pplPage = 0, pplKey = '';
+  PHONE.addEventListener('change', () => { if (acc && view === 'people') renderAccess(); });
+  function syncSaveBar(){
+    const bar = $('pplSaveBar'); if (!bar) return;
+    const st = $('accStatus'), saving = !!st && /Saving/.test(st.textContent), on = !!acc && (acc.dirty || saving) && view === 'people';
+    bar.classList.toggle('on', on); document.body.classList.toggle('ppl-dirty', on);
+    $('pplSaveText').textContent = st ? st.textContent : 'Unsaved changes';
+  }
   function lvSeg(email, t, role){
     const lv = levelOf(role);
+    if (PHONE.matches) return `<select class="lvsel" aria-label="${esc(t.sum || t.label)} access" data-acc-pick="${esc(email)}" data-tool="${esc(t.key)}"><option value="edit"${lv === 'edit' ? ' selected' : ''}>Edit</option><option value="view"${lv === 'view' ? ' selected' : ''}>View</option><option value="none">No Access</option></select>`;
     return `<select class="lvsel" aria-label="${esc(t.sum || t.label)} access" data-acc-pick="${esc(email)}" data-tool="${esc(t.key)}"><option value="edit"${lv === 'edit' ? ' selected' : ''}>Edit</option><option value="view"${lv === 'view' ? ' selected' : ''}>View</option></select><button type="button" class="x" title="Take this tool away" aria-label="Take ${esc(t.label)} away" data-acc-level="${esc(email)}" data-tool="${esc(t.key)}" data-level="none">\u00d7</button>`;
   }
   /* One company in an opened Service Orders group (Perry, 7 Oct 2026): every company is listed, so one the person
@@ -1656,12 +1701,23 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
       `<button type="button" class="chip" aria-pressed="${flagFilter === 'locked'}" data-flag="locked">Locked<i>${nLocked}</i></button><button type="button" class="chip" aria-pressed="${flagFilter === 'expiring'}" data-flag="expiring">Expiring<i>${nExp}</i></button>`;
     const rowHTML = ([email, p]) => { const open = openDrawer === email;
       return `<button type="button" class="prow${open ? ' on' : ''}${freshRow === email ? ' fresh' : ''}" data-acc-manage="${esc(email)}" aria-expanded="${open}">${avh(p.name)}<span class="pn"><b>${esc(p.name)}</b><small>${esc(email)}</small></span><span class="tag">${esc(secLabel(email))}</span><span class="psum">${summarise(p)}</span><span class="pflags">${isLocked(email) ? '<span class="tag lock">Locked</span>' : ''}${p.expires ? `<span class="tag exp">${expiryNote(p.expires).soon ? 'Expires' : 'Until'} ${esc(p.expires)}</span>` : ''}</span></button>`; };
-    const list = rows.length ? rows.map(rowHTML).join('') : `<div class="empty">${query || secFilter !== 'all' || flagFilter ? 'Nobody matches.' : 'No accounts yet.'}</div>`;
+    /* On a phone: 10 people a page, and the open person's card opens in place under their name (Nov 30, 2026). */
+    const phone = PHONE.matches, key = query + '|' + secFilter + '|' + flagFilter;
+    if (key !== pplKey) { pplKey = key; pplPage = 0; }
+    const pages = Math.max(1, Math.ceil(rows.length / PPL_PER));
+    if (phone && openDrawer) { const at = rows.findIndex(([e]) => e === openDrawer); if (at >= 0 && freshRow === openDrawer) pplPage = Math.floor(at / PPL_PER); }
+    pplPage = Math.min(Math.max(pplPage, 0), pages - 1);
+    const shown = phone ? rows.slice(pplPage * PPL_PER, pplPage * PPL_PER + PPL_PER) : rows;
+    const list = rows.length ? shown.map(r => rowHTML(r) + (phone && openDrawer === r[0] && acc.people[r[0]] ? drawerFor(r[0], acc.people[r[0]]) : '')).join('')
+      : `<div class="empty">${query || secFilter !== 'all' || flagFilter ? 'Nobody matches.' : 'No accounts yet.'}</div>`;
+    const pager = phone && rows.length > PPL_PER ? `<div class="ppl-pager"><button type="button" class="btn" data-ppl-page="-1"${pplPage === 0 ? ' disabled' : ''}>Previous</button><span>${pplPage * PPL_PER + 1}\u2013${Math.min(rows.length, pplPage * PPL_PER + PPL_PER)} of ${rows.length}</span><button type="button" class="btn" data-ppl-page="1"${pplPage >= pages - 1 ? ' disabled' : ''}>Next</button></div>` : '';
     const panel = openDrawer && acc.people[openDrawer] ? drawerFor(openDrawer, acc.people[openDrawer]) : '<div class="panel2 empty2">Select a person to see what they can open.</div>';
     const head = '<div class="phead"><span></span><span>Name</span><span>Section</span><span>Access</span><span></span></div>';
-    $('accList').innerHTML = `<div class="card2 plist">${head}${list}</div>${panel}`;
+    $('accList').innerHTML = phone ? `<div class="card2 plist">${list}</div>${pager}` : `<div class="card2 plist">${head}${list}</div>${panel}`;
+    if ($('pplQ') && document.activeElement !== $('pplQ') && $('pplQ').value !== ($('railQ') ? $('railQ').value : '')) $('pplQ').value = $('railQ') ? $('railQ').value : '';
     $('accSub').textContent = `${all.length} accounts. Changes take effect within about a minute, and nobody is signed out.`;
     $('accSave').disabled = !acc.dirty; document.querySelectorAll('[data-acc-save]').forEach(b => { b.disabled = !acc.dirty; });
+    syncSaveBar();
     if (view === 'tools') renderTools();   /* the list arrived while Tools was showing */
   }
   function drawerFor(email, p){
@@ -1679,6 +1735,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     if (p.platformAdmin) body = '<div class="nnote">An administrator: every tool, and each tool\u2019s settings. Nothing here can lower it.</div>';
     else {
       let n = 0;
+      const flat = PHONE.matches ? [] : null;   /* a phone lists the tools A to Z, without the area headings */
       areasOf().forEach(([area, ts]) => {
         const have = ts.filter(t => levelOf(a[t.key]) !== 'none');
         /* Service Orders always shows, even at 0 of 5, so Choose and its Every company row are always within reach */
@@ -1689,8 +1746,11 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
           if (open) body += allRow(email, ts, a).replace('class="trow allrow"', 'class="trow2 allrow"') + ts.map(t => `<div class="trow2 sub"><span class="tn">${esc(t.label)}</span>${coSeg(email, t, a[t.key])}</div>`).join('');
           return;
         }
+        if (flat) { flat.push(...have); return; }
         body += `<div class="label">${esc(area)}</div>` + have.map(t => `<div class="trow2"><span class="tn"><span class="dot" style="--c:${t.colour}"></span>${esc(t.label)}${a[t.key] === 'admin' ? '<small>also manages this tool\u2019s settings</small>' : ''}</span>${lvSeg(email, t, a[t.key])}</div>`).join('');
       });
+      if (flat && flat.length) body = flat.sort((x, y) => x.label.localeCompare(y.label, 'en', { sensitivity:'base' }))
+        .map(t => `<div class="trow2"><span class="tn"><span class="dot" style="--c:${t.colour}"></span>${esc(t.label)}${a[t.key] === 'admin' ? '<small>also manages this tool\u2019s settings</small>' : ''}</span>${lvSeg(email, t, a[t.key])}</div>`).join('') + body;
       const picker = pickerOpen ? '<div class="picker"><div class="label strong">Give access to</div>' + areasOf().map(([area, ts]) => {
           const miss = ts.filter(t => levelOf(a[t.key]) === 'none'); if (!miss.length) return '';
           if (isFamily(area, ts)) {
@@ -1786,6 +1846,8 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
       /* opening it brings the whole list into view, Save included (Perry, 8 Oct 2026) */
       if (pickerOpen) requestAnimationFrame(() => { const box = document.querySelector('.view:not([hidden]) .panel2 .picker'); if (box) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
       return; }
+    const pg = e.target.closest('[data-ppl-page]'); if (pg) { if (pg.disabled) return; pplPage += Number(pg.dataset.pplPage); openDrawer = null; renderAccess(); const top = $('accReady'); if (top) top.scrollIntoView({ block:'start' }); return; }
+    if (e.target.closest('[data-ppl-discard]')) { $('accReload').click(); return; }
     const sc = e.target.closest('[data-sec]'); if (sc) { secFilter = sc.dataset.sec; renderAccess(); return; }
     const fl = e.target.closest('[data-flag]'); if (fl) { flagFilter = flagFilter === fl.dataset.flag ? '' : fl.dataset.flag; renderAccess(); return; }
     if (e.target.closest('[data-acc-manage]')) { pickerOpen = false; soOpen = null; renderAccess(); }
