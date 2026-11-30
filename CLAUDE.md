@@ -328,14 +328,14 @@ count, the Hub sidebar's Ideas Inbox link, and the inbox's Submit an Idea button
 **One request at a time (Perry, 16 Oct 2026).** Everything ready for IT goes into the one request, unless there is a
 good reason to split it, which is said to Perry first. A feature that isn't ready for people yet can still go, switched
 off (as two-step sign-in did in request 10: off until sign-in.json says otherwise), so it never holds a request back.
-**Request 12 (collecting; to IT Thursday 3 Dec 2026), CN-014.** GitHub's hourly limit is answered the same way on every
+**Request 12 is FROZEN (30 Nov 2026, Perry asked for the IT document early): `f30a768`, fingerprint `03c23dd0…`, 18 suites and 706 checks passing; code only; rollback is `922dfc8` (`1ce1cf15`); the document is built by `initiative-hub-data/_dev/it-docs/make12.js`. A relay change before it goes means a new freeze and a rebuilt document.** CN-014: GitHub's hourly limit is answered the same way on every
 route: `github()` throws `RateLimited` when GitHub refuses for the limit and there is no recent copy (reads) or always
 (writes), and `handler` (now a wrapper around `route`) answers 429 `RATE_LIMITED` with `resetAt`, `retryAfter` and a
 `Retry-After` header, with the page's origin. Before, the refusal surfaced as GitHub's 403, which `/commit` and others
 reported as a rejected token. Reads with a copy confirmed within the hour are still answered from it. Pages: keep the
 change and save again then; never take a save back (Work Requests waits and retries; `dashboard-data.js` says so).
 `test-r12.mjs`; `test-github-reads.mjs` now expects RATE_LIMITED for the branch head before a commit. 18 suites, 706 checks.
-**Request 11 is LIVE (IT, Marlon, deployed it 20 Nov 2026; `/version` = `1ce1cf15…`). The next relay request is 12.** Checked
+**Request 11 is LIVE (IT, Marlon, deployed it 20 Nov 2026; `/version` = `1ce1cf15…`). Request 12 is frozen (above).** Checked
 after the deploy: both forms answer collaborate.mismo.org and www.mismo.org (preflight and send) and still
 resources.mismo.org; an unlisted site gets ORIGIN; MISMO Link stays on its one origin; the Scheduler's guest links
 answer. Empty test sends were discarded as robots, so nothing was saved.
