@@ -1,0 +1,58 @@
+name: Checks
+
+# Automatic checks on every change (BUILD-STANDARDS.md, the safety net; CN-008): every script is valid, every page's
+# HTML nests properly, no keys or secrets are in the repository, and the Back button check passes in headless Chromium
+# on made-up records (_dev/tests/back-check.mjs). The site itself is still published by GitHub Pages from main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Every script is valid
+        run: |
+          python3 - <<'PY'
+          import re, glob, subprocess, sys
+          bad = []
+          for f in sorted(glob.glob('*.html')):
+              s = open(f, encoding='utf-8').read()
+              for i, js in enumerate(re.findall(r'<script(?![^>]*\bsrc=)(?![^>]*type="(?:application/(?:ld\+)?json|module)")[^>]*>(.*?)</script>', s, re.S)):
+                  open('/tmp/c.js', 'w').write(js)
+                  r = subprocess.run(['node', '--check', '/tmp/c.js'], capture_output=True, text=True)
+                  if r.returncode: bad.append(f'{f}, script {i + 1}: ' + (r.stderr.strip().splitlines() or [''])[-1])
+          for f in sorted(glob.glob('*.js')):
+              r = subprocess.run(['node', '--check', f], capture_output=True, text=True)
+              if r.returncode: bad.append(f + ': ' + r.stderr.strip()[:200])
+          print('\n'.join(bad) or 'Every script is valid.')
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Every page's HTML nests properly
+        run: for f in *.html; do python3 _dev/validate_nesting.py "$f" || exit 1; done
+
+      - name: No keys or secrets
+        run: |
+          if grep -rInE --exclude-dir=.git '(github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-ant-[A-Za-z0-9_-]{20,})' .; then
+            echo 'A key or secret is in the repository. Remove it and rotate it.'; exit 1
+          fi
+          echo 'No keys or secrets found.'
+
+      - name: The Back button works
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.48.2 > /dev/null
+          npx playwright install --with-deps chromium > /dev/null
+          node _dev/tests/back-check.mjs
