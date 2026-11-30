@@ -2,6 +2,7 @@
 
 One line per change people would notice, newest first.
 
+- 2026-11-30: When GitHub's hourly limit is reached, a save waits and goes through once GitHub resets instead of failing (Work Requests), or says plainly to save again in a few minutes (dashboards and overviews); Work Requests reads every 2 minutes instead of every 30 seconds, the Ideas Inbox every 15 (CN-014).
 - 2026-11-30: Automatic checks on every change in GitHub (scripts, page structure, no keys, the Back button); the home page tells Team HQ its description and color; dashboards say "organization" (CN-008).
 - 2026-11-30: The browser's Back button goes to the last page you were on (the home page and People & Access menus) and closes an open panel or pop-up first: a person open in People, the passcode box, the Potential page's pop-up and date pickers, and a dashboard's meeting calendar (CN-033).
 - 2026-11-30: People & Access keeps a tool given to someone on its own even when it is also linked to another tool they don't have; having the other tool only raises it (CN-027).

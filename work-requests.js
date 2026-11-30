@@ -42,7 +42,7 @@ function call(method, name, body){
     .then(r => r.json().catch(() => ({})).then(b => {
       if (r.ok) return b;
       if (r.status === 401 && RS) RS.signIn({ reason:'expired' }).catch(() => {});
-      throw { status:r.status, code:(b && b.error) || ('HTTP_' + r.status), message: b && b.message, gh: b && b.status };
+      throw { status:r.status, code:(b && b.error) || ('HTTP_' + r.status), message: b && b.message, gh: b && b.status, resetAt: b && b.resetAt };
     }), () => { throw { code:'OFFLINE' }; });
 }
 async function load(name){ const f = fileOf(name), b = await call('GET', name); f.docs = (b.data && typeof b.data.docs === 'object' && b.data.docs) || {}; f.sha = b.sha || null; f.loaded = true; return f; }
@@ -57,7 +57,18 @@ function mutate(name, fn){
          whose number someone else already held (relay request 8). */
       f.docs = (b.data && b.data.docs) || next; f.sha = b.sha || f.sha;
       return (b.ids && typeof out === 'string' && b.ids[out]) || out; }
-    catch (e){ if (e && e.status === 409 && tries < 4){ await load(name); return attempt(tries + 1); } throw e; }
+    catch (e){
+      if (e && e.status === 409 && tries < 4){ await load(name); return attempt(tries + 1); }
+      /* GitHub's hourly limit (relay request 12, CN-014): keep the change and save it once GitHub resets.
+         Never taken back; the save waits in the queue and goes through then. */
+      if (e && (e.code === 'RATE_LIMITED' || e.status === 429)){
+        const at = Math.max(Date.now() + 60000, Date.parse(e.resetAt || '') || (Date.now() + 5 * 60000));
+        quietUntil = Math.max(quietUntil, at);
+        toast('GitHub is busy for a few minutes. Your change is kept and will save at ' + new Date(at).toLocaleTimeString([], { hour:'numeric', minute:'2-digit' }) + '.');
+        await new Promise(done => setTimeout(done, at - Date.now()));
+        return attempt(tries);
+      }
+      throw e; }
   });
   job.then(() => { f.saving--; }, () => { f.saving--; });
   f.queue = job.catch(() => {});
@@ -1690,10 +1701,14 @@ new MutationObserver(paintTheme).observe(document.documentElement, { attributes:
 paintTheme();
 /* ─────────────── start ─────────────── */
 function banner(html){ const b = $('#banner'); b.innerHTML = html; b.hidden = false; }
+/* Reads (CN-014): the busy files every 2 minutes and the Ideas Inbox every 15, never in a hidden tab, and nothing for
+   at least 5 minutes after GitHub's hourly limit is reached (until GitHub resets, when the relay says when). */
+let quietUntil = 0, ideasReadAt = Date.now();
+const quietFor = e => { if (e && (e.code === 'RATE_LIMITED' || e.status === 429)) quietUntil = Math.max(Date.now() + 5 * 60000, Date.parse(e.resetAt || '') || 0); };
 async function poll(){
-  if (document.hidden || fileOf('requests').saving || fileOf('drafts').saving) return;
-  try { await Promise.all([load('requests'), load('drafts')]); } catch (e) { return; }
-  if (ME.decides && !fileOf('ideas').saving){ try { await load('ideas'); refreshIdeas(); } catch (e) {} }
+  if (document.hidden || Date.now() < quietUntil || fileOf('requests').saving || fileOf('drafts').saving) return;
+  try { await Promise.all([load('requests'), load('drafts')]); } catch (e) { quietFor(e); return; }
+  if (ME.decides && !fileOf('ideas').saving && Date.now() - ideasReadAt >= 15 * 60000){ ideasReadAt = Date.now(); try { await load('ideas'); refreshIdeas(); } catch (e) { quietFor(e); } }
   refreshRequests(); drawRail();
   if (view === 'ideas' && !ICLOSE) drawIdeas();
   const busy = document.activeElement && document.activeElement.closest && document.activeElement.closest('.side, #decideForm');
@@ -1713,7 +1728,7 @@ function boot(){
     try { const got = await hubCall('GET', 'facilitator-roster'); const j = got && got.data; if (j){ const list = (j.facilitators || j || []).map(f => f.name).filter(Boolean); if (list.length) L.facilitators = list; } } catch (e) {}
     const h = location.hash.replace('#', '');
     if (h === 'ideas' && ME.decides) show('ideas'); else if (h === 'new' && ME.submits) startWizard(); else show(h === 'all' && ME.decides ? 'all' : h === 'mine' ? 'mine' : (ME.decides ? 'all' : 'mine'));
-    setInterval(poll, 30000); document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+    setInterval(poll, 120000); document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
   }, e => { if (e && e.code === 'OFFLINE') banner('<b>Work Requests couldn\u2019t reach the sign-in service.</b> Check your connection, then reload the page.'); });
 }
 boot();

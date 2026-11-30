@@ -491,6 +491,19 @@ function rateLimited(r) {
   return headerOf(r.res, 'x-ratelimit-remaining') === '0' || /rate limit/i.test(r.json?.message || '');
 }
 
+/* GitHub's hourly allowance ran out and there is no recent copy to answer from (relay request 12, CN-014). Thrown, so
+ * every route answers the same way: 429 RATE_LIMITED with the time GitHub resets (handler, at the end of this file).
+ * Nothing was written, and the page keeps the person's change and tries again then; it never takes a save back.
+ * Before this, the refusal surfaced as GitHub's own 403, which some routes reported as a rejected token. */
+class RateLimited extends Error {
+  constructor(res) {
+    super('GitHub rate limit');
+    this.rateLimited = true;
+    const reset = Number(headerOf(res, 'x-ratelimit-reset')) * 1000, after = Number(headerOf(res, 'retry-after')) * 1000;
+    this.resetAt = reset ? new Date(reset).toISOString() : after ? new Date(Date.now() + after).toISOString() : null;
+  }
+}
+
 /* Written to the function's log so IT can see the allowance running down before it runs out. */
 function noteAllowance(res) {
   const left = headerOf(res, 'x-ratelimit-remaining');
@@ -527,8 +540,9 @@ async function githubOnce(method, path, body, extra) {
 
 async function github(method, path, body, { stale = true } = {}) {
   if (method !== 'GET') {
-    const { status, json } = await githubOnce(method, path, body);
-    return { status, json };
+    const r = await githubOnce(method, path, body);
+    if (rateLimited(r)) throw new RateLimited(r.res);
+    return { status: r.status, json: r.json };
   }
   const hit = githubCache.get(path);
   const ask = hit ? { 'If-None-Match': hit.etag } : null;
@@ -552,6 +566,7 @@ async function github(method, path, body, { stale = true } = {}) {
     console.warn(`GitHub ${r.status || 'unreachable'} for ${path.split('?')[0]}; answering from the copy confirmed ${Math.round((Date.now() - hit.at) / 1000)}s ago`);
     return { status: 200, json: hit.json, stale: true };
   }
+  if (rateLimited(r)) throw new RateLimited(r.res);
   return { status: r.status, json: r.json };
 }
 
@@ -2393,7 +2408,7 @@ async function schedAnswer(event, proj, headers) {
     hit.req.updatedAt = now; hit.req.updatedBy = String(hit.guest.name || 'A guest');
     found = { req: JSON.parse(JSON.stringify(hit.req)), guest: JSON.parse(JSON.stringify(hit.guest)), at };
     return d;
-  }, 'A guest answered through their Scheduler link').catch(e => (refused ? { refused: true } : { error: 'THROWN' }));
+  }, 'A guest answered through their Scheduler link').catch(e => { if (e && e.rateLimited) throw e; return refused ? { refused: true } : { error: 'THROWN' }; });
   if (refused) return refused;
   if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'Your answers couldn’t be saved just now. Please try again in a minute.' });
   /* the organizer hears about it; a failed email can't undo the save, so it is only logged */
@@ -2410,6 +2425,19 @@ async function schedAnswer(event, proj, headers) {
 }
 
 export async function handler(event, context) {
+  try { return await route(event, context); }
+  catch (e) {
+    if (!(e && e.rateLimited)) throw e;
+    const wait = e.resetAt ? Math.max(60, Math.ceil((Date.parse(e.resetAt) - Date.now()) / 1000)) : 300;
+    console.warn(`GitHub rate limit: answering RATE_LIMITED until ${e.resetAt || 'unknown'}`);
+    const out = respond(429, { error: 'RATE_LIMITED', resetAt: e.resetAt, retryAfter: wait,
+      message: 'GitHub\u2019s hourly limit for MISMO\u2019s tools has been reached. Nothing was lost: keep your changes and save again in a few minutes.' });
+    out.headers['Retry-After'] = String(wait);
+    return out;
+  }
+}
+
+async function route(event, context) {
   currentContext = context || null;
   const method = (event.requestContext?.http?.method || 'GET').toUpperCase();
   const rawPath = event.rawPath || '/';
@@ -2992,6 +3020,7 @@ export async function handler(event, context) {
 
       return respond(200, { commit: commit.json.sha, savedBy: who.name });
     } catch (e) {
+      if (e && e.rateLimited) throw e;
       return respond(502, { error: 'GITHUB', message: String(e && e.message || e) });
     }
   }

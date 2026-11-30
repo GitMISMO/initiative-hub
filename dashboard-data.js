@@ -279,6 +279,7 @@
       if (res.status === 403) return { ok: false, reason: 'ORIGIN' };
       if (res.status === 409) return { ok: false, reason: 'CONFLICT' };
       if (res.status === 422) return { ok: false, reason: 'REJECTED' };
+      if (res.status === 429) return { ok: false, reason: 'RATE_LIMITED', resetAt: body && body.resetAt };   /* relay request 12 (CN-014) */
       if (res.status === 502) return { ok: false, reason: (body && body.error === 'TOKEN') ? 'RELAY_TOKEN' : 'RELAY' };
       if (!res.ok) return { ok: false, reason: 'HTTP_' + res.status };
 
@@ -303,6 +304,7 @@
       case 'CONFLICT':    return 'Someone else saved while you were editing. Reload to get their changes, then redo yours.';
       case 'REJECTED':    return 'GitHub rejected the save as malformed. Reload and try again; if it repeats, the data file may need repair.';
       case 'RELAY_TOKEN': return 'The save relay could not reach GitHub — its token was rejected. This is for the site owner to fix, not you. Your edits are kept on this page.';
+      case 'RATE_LIMITED': return 'GitHub\u2019s hourly limit for MISMO\u2019s tools has been reached, so this save has to wait. Your edits are kept on this page; save again in a few minutes.';
       case 'RELAY':       return 'The save relay returned an error. Try again in a moment; if it persists, tell the site owner. Your edits are kept on this page.';
       case 'NO_LOCK':     return 'This page could not verify it has the latest version, so saving is blocked. Open the dashboard over https and try again.';
       case 'NOT_LOADED':  return 'The saved data could not be read, so saving is blocked to avoid overwriting it. Reload and try again.';
@@ -470,6 +472,7 @@
       if (res.status === 403) return { ok: false, reason: 'ORIGIN' };
       if (res.status === 409) return { ok: false, reason: 'CONFLICT' };
       if (res.status === 400) return { ok: false, reason: 'REJECTED', detail: body };
+      if (res.status === 429) return { ok: false, reason: 'RATE_LIMITED', resetAt: body && body.resetAt };   /* relay request 12 (CN-014) */
       if (res.status === 502) return { ok: false, reason: (body && body.error === 'TOKEN') ? 'RELAY_TOKEN' : 'RELAY' };
       if (!res.ok) return { ok: false, reason: 'HTTP_' + res.status };
       return { ok: true, sha: body.sha, indexed: body.indexed };
@@ -502,6 +505,7 @@
       if (res.status === 403) return { ok: false, reason: 'ORIGIN' };
       if (res.status === 409 || res.status === 422) return { ok: false, reason: 'CONFLICT' };
       if (res.status === 400) return { ok: false, reason: 'REJECTED', detail: body };
+      if (res.status === 429) return { ok: false, reason: 'RATE_LIMITED', resetAt: body && body.resetAt };   /* relay request 12 (CN-014) */
       if (res.status === 502) return { ok: false, reason: (body && body.error === 'TOKEN') ? 'RELAY_TOKEN' : 'RELAY' };
       if (!res.ok) return { ok: false, reason: 'HTTP_' + res.status };
       var after = await potentialGet(id);          // /commit answers with the commit; the page needs the file's version

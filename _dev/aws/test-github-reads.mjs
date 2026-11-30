@@ -172,7 +172,7 @@ r = await handler(ev('POST', '/commit', JANE, commitBody, 'glossary'));
 ok('commit compares against the branch head (someone else committed -> CONFLICT)', r.statusCode === 409);
 mode = 'ratelimit';
 r = await handler(ev('POST', '/commit', JANE, commitBody, 'glossary'));
-ok('the branch head before a commit is never taken from a copy', r.statusCode === 502 && J(r).error === 'GITHUB');
+ok('the branch head before a commit is never taken from a copy (answered RATE_LIMITED, relay request 12)', r.statusCode === 429 && J(r).error === 'RATE_LIMITED');
 
 console.log('-- limits and the log --');
 fresh();
