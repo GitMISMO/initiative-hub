@@ -62,7 +62,7 @@
  * No AWS services are called and no data is stored here.
  */
 
-import { createHash, createHmac, timingSafeEqual, pbkdf2Sync, randomBytes, randomInt } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual, pbkdf2Sync, randomBytes, randomInt, createPrivateKey, createECDH, createCipheriv, sign as cryptoSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -381,7 +381,9 @@ async function projectConfig(key) {
    * Term and hub-requests' Submit an Idea (sending and attaching files). Not MISMO Link's signing pages (Perry, 13 Nov
    * 2026), and no route behind a sign-in; every other route keeps the one origin. Each entry is an https address with no
    * path and no trailing slash, at most 5; anything else is ignored. Absent means the project's own site only, as before,
-   * so it ships switched off and is turned on, or changed when the site moves, by a reviewed commit to projects.json. */
+   * so it ships switched off and is turned on, or changed when the site moves, by a reviewed commit to projects.json.
+   * Relay request 12 (Jonna, Nov 2026). 'groupPolls': true switches on Huddle's respondent routes (see HUDDLE).
+   * Off unless exactly true, and only for the huddle project. */
   const formOrigins = Array.isArray(p.formOrigins)
     ? p.formOrigins.filter(o => typeof o === 'string').map(o => o.trim().toLowerCase())
         .filter(o => /^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(o)).slice(0, 5)
@@ -392,11 +394,13 @@ async function projectConfig(key) {
       if (DASHBOARD_ID.test(file) && Array.isArray(all)) membersOnly[file] = all.filter(e => typeof e === 'string' && e.includes('@')).map(e => e.trim().toLowerCase());
     }
   }
-  return { key, repo: p.repo, branch: p.branch || 'main', origin: p.origin, writable, readable, ask: p.ask === true, askMaxTokens: askTokensOf(p.askMaxTokens), guestLinks: p.guestLinks === true, formOrigins, membersOnly };
+  return { key, repo: p.repo, branch: p.branch || 'main', origin: p.origin, writable, readable, ask: p.ask === true, askMaxTokens: askTokensOf(p.askMaxTokens), guestLinks: p.guestLinks === true, groupPolls: p.groupPolls === true, formOrigins, membersOnly, history: p.history === true,
+    checks: ['log', 'enforce', 'off'].includes(p.checks) ? p.checks : 'log', askPerDay: Number(p.askPerDay) >= 1 ? Math.floor(Number(p.askPerDay)) : 60,
+    signupForms: Array.isArray(p.signupForms) ? p.signupForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)) : null };
 }
 
 /* Relay request 11: the public forms that may be sent from a website the project lists in formOrigins. */
-const FORM_ROUTES = { 'glossary-data': ['/suggestions/submit'], 'hub-requests': ['/ideas/submit', '/ideas/attach'] };
+const FORM_ROUTES = { 'glossary-data': ['/suggestions/submit'], 'hub-requests': ['/ideas/submit', '/ideas/attach'], 'marketing-hq': ['/signups/submit'] };
 function fromListedSite(proj, subPath, origin) {
   return !!proj && !!origin && (FORM_ROUTES[proj.key] || []).includes(subPath) && proj.formOrigins.includes(origin);
 }
@@ -515,12 +519,124 @@ function noteAllowance(res) {
   console.warn(`GitHub allowance low: ${left} requests left${reset ? ' until ' + new Date(reset).toISOString() : ''}`);
 }
 
+/* ---------- Relay request 18: MyMISMO's live files in Amazon S3 (Jonna, Nov 27, 2026) ----------
+ * GitHub allows one account about 500 saves an hour; a summit with hundreds of people on MyMISMO needs thousands. When
+ * MYMISMO_BUCKET names a private S3 bucket (versioning on, so every earlier copy is kept, like GitHub's history), the
+ * files MyMISMO changes all day are kept there instead of in its GitHub repository: sign-in codes and profiles,
+ * messages, reports, headshots, check-ins, Who I Met and touchpoints, summit photos, alert phones and the alerts sent,
+ * and Trivia plays, boards and contacts. The question bank, Trivia settings and MISMO Media's news alerts stay on GitHub.
+ * Every route reads and writes exactly as before (readFile and updateRepoJson pick the store), each save is checked
+ * against the copy it changed (S3 conditional writes, like GitHub's sha), and a file not yet in S3 is read from GitHub
+ * once, so nothing is lost on the switch. Meeting Trackers and Member 360 read scan/ from GitHub, so a scheduled run
+ * (EventBridge, every 15 minutes, input {"mymismoMirror": true}) copies the scan/ files that changed to GitHub.
+ * With MYMISMO_BUCKET unset, nothing changes. */
+const MM18_HOT = /^(att\/|scan\/|photos\/|push\/(subs|alerts)\.json$|trivia\/(?!questions\.json$|settings\.json$))/;
+let mm18Repo = '', mm18S3 = null;
+function mm18IsHot(repo, path) { return !!(process.env.MYMISMO_BUCKET && mm18Repo && repo === mm18Repo && MM18_HOT.test(path)); }
+/* In S3, the files everyone writes at once are split one per person (sign-in codes, Trivia boards in play), so two
+ * people never wait on each other; on GitHub they stay one file, as before. */
+function mm18Shard(repo, path, id) { return mm18IsHot(repo, path) && /^[0-9a-z]{6,40}$/.test(String(id)) ? path.replace(/\.json$/, '') + '/' + id + '.json' : path; }
+export function __setHotStore(store, repo) { mm18S3 = store; mm18Repo = repo || ''; }
+async function mm18Store() {
+  if (mm18S3) return mm18S3;
+  const m = await import('@aws-sdk/client-s3'), c = new m.S3Client({}), Bucket = process.env.MYMISMO_BUCKET;
+  const code = e => (e && e.$metadata && e.$metadata.httpStatusCode) || 0;
+  mm18S3 = {
+    async get(Key) {
+      try { const r = await c.send(new m.GetObjectCommand({ Bucket, Key })); return { status: 200, body: await r.Body.transformToString(), etag: r.ETag }; }
+      catch (e) { return { status: e && (e.name === 'NoSuchKey' || code(e) === 404) ? 404 : 502 }; }
+    },
+    async put(Key, body, etag) {   /* etag: change only that copy; null: only if there is none yet */
+      try { const r = await c.send(new m.PutObjectCommand({ Bucket, Key, Body: body, ContentType: 'application/json', ...(etag ? { IfMatch: etag } : { IfNoneMatch: '*' }) })); return { status: 200, etag: r.ETag }; }
+      catch (e) { const s = code(e); return { status: s === 412 || s === 409 ? 409 : 502 }; }
+    },
+    async list(Prefix, deep) {   /* [{ name, sha }]: the files directly in a folder (or everything under it) */
+      const out = []; let ContinuationToken;
+      do {
+        const r = await c.send(new m.ListObjectsV2Command({ Bucket, Prefix, ContinuationToken, ...(deep ? {} : { Delimiter: '/' }) }));
+        for (const o of r.Contents || []) out.push({ name: o.Key.slice(Prefix.length), sha: o.ETag });
+        ContinuationToken = r.IsTruncated ? r.NextContinuationToken : undefined;
+      } while (ContinuationToken);
+      return out;
+    }
+  };
+  return mm18S3;
+}
+async function mm18Read(repo, branch, path) {
+  const st = await mm18Store(), r = await st.get(path).catch(() => ({ status: 502 }));
+  if (r.status === 200) { try { return { status: 200, data: JSON.parse(r.body), sha: r.etag }; } catch { return { status: 500, data: null, sha: null, corrupt: true }; } }
+  if (r.status !== 404) return { status: 502, data: null, sha: null };
+  const g = await readFileGitHub(repo, branch, path);   /* not moved yet: GitHub's copy, written to S3 on the next save */
+  return g.status === 200 ? { status: 200, data: g.data, sha: null } : g;
+}
+async function mm18Update(repo, branch, path, change) {
+  const st = await mm18Store();
+  const until = Date.now() + 12_000;   /* a burst (a whole room signing in at once) waits its turn rather than failing */
+  for (let tries = 0; tries < 60 && Date.now() < until; tries++) {
+    const cur = await mm18Read(repo, branch, path);
+    if (cur.status !== 200 && cur.status !== 404) return { error: 'UNREADABLE' };
+    const next = change(cur.status === 200 && cur.data && typeof cur.data === 'object' ? JSON.parse(JSON.stringify(cur.data)) : {});
+    const w = await st.put(path, JSON.stringify(next, null, 2) + '\n', cur.sha || null).catch(() => ({ status: 502 }));
+    if (w.status === 200) return { ok: true, data: next };
+    if (w.status !== 409) return { error: 'STORE', status: w.status };
+    await new Promise(r => setTimeout(r, 10 + Math.floor(Math.random() * Math.min(400, 20 * 2 ** Math.min(tries, 5)))));   /* someone saved first: read again */
+  }
+  return { error: 'CONFLICT' };
+}
+/* the files directly in one folder of MyMISMO's repository, wherever they are kept: [{ name, sha }] */
+async function mm18ListDir(repo, branch, dir) {
+  const fromGitHub = async () => { const ls = await github('GET', `/repos/${repo}/contents/${dir}?ref=${encodeURIComponent(branch)}`); if (ls.status !== 200 && ls.status !== 404) return null; return (ls.status === 200 && Array.isArray(ls.json) ? ls.json : []).filter(f => f && f.type !== 'dir').map(f => ({ name: f.name, sha: f.sha })); };
+  if (!mm18IsHot(repo, dir + '/')) return fromGitHub();
+  const st = await mm18Store(), s3 = await st.list(dir + '/').catch(() => null); if (!s3) return null;
+  const gh = await fromGitHub() || [], have = new Set(s3.map(f => f.name));
+  return s3.concat(gh.filter(f => !have.has(f.name)).map(f => ({ name: f.name, sha: null })));   /* files not moved yet */
+}
+/* the scheduled copy of scan/ to GitHub, for Meeting Trackers and Member 360: only files changed since the last copy */
+async function mm18Mirror() {
+  if (!process.env.MYMISMO_BUCKET) return { ok: true, skipped: 'no bucket' };
+  const proj = await projectConfig(MM_PROJECT).catch(() => null); if (!proj || !proj.repo) return { ok: false, error: 'NO_PROJECT' };
+  mm18Repo = proj.repo; MM_OWN_REPOS.add('/repos/' + proj.repo + '/');
+  const st = await mm18Store(), branch = proj.branch || 'main';
+  const man = await st.get('mirror/manifest.json'), done = man.status === 200 ? (JSON.parse(man.body).files || {}) : {};
+  const files = (await st.list('scan/', true)).filter(f => /\.json$/.test(f.name) && done['scan/' + f.name] !== f.sha);
+  let copied = 0, failed = 0;
+  for (const f of files) {
+    const path = 'scan/' + f.name, r = await st.get(path); if (r.status !== 200) { failed++; continue; }
+    const gh = await readFileGitHub(proj.repo, branch, path);
+    if (gh.status === 200 && JSON.stringify(gh.data) === JSON.stringify(JSON.parse(r.body))) { done[path] = f.sha; continue; }
+    const { status } = await github('PUT', `/repos/${proj.repo}/contents/${path}`, { message: 'MyMISMO: copy of the live file for Meeting Trackers and Member 360', content: Buffer.from(r.body, 'utf8').toString('base64'), branch, sha: gh.sha || undefined });
+    if (status === 200 || status === 201) { done[path] = f.sha; copied++; } else failed++;
+  }
+  await st.put('mirror/manifest.json', JSON.stringify({ at: Date.now(), files: done }), man.status === 200 ? man.etag : null);
+  return { ok: failed === 0, copied, failed };
+}
+
+/* MyMISMO's own GitHub account (relay request 17, load test Nov 27, 2026). A summit with hundreds of people on MyMISMO
+ * makes far more saves than the other tools, and GitHub allows one account about 500 saves an hour. So MyMISMO's own
+ * repositories use MYMISMO_GITHUB_TOKEN when it is set (a token for a SEPARATE GitHub account or GitHub App: a second
+ * token from the same account shares the same limits), and the other tools keep the main budget to themselves.
+ * Until it is set, MyMISMO is held to MYMISMO_WRITE_CAP saves an hour (default 250) on the shared account, so it can
+ * never use up what everything else needs; past that its saves answer "busy" and the app keeps them and tries later. */
+const MM_OWN_REPOS = new Set();   /* path starts: MyMISMO's own repository, and only the photos folder of MISMO Media's inbox */
+const mmWrites = [];
+function mmOwnPath(path) { for (const p of MM_OWN_REPOS) if (path.startsWith(p)) return true; return false; }
+function githubTokenFor(path) { return process.env.MYMISMO_GITHUB_TOKEN && mmOwnPath(path) ? process.env.MYMISMO_GITHUB_TOKEN : env('GITHUB_TOKEN'); }
+function mmOverCap(method, path) {
+  if (method === 'GET' || process.env.MYMISMO_GITHUB_TOKEN || !mmOwnPath(path)) return false;
+  const now = Date.now(), cap = Number(process.env.MYMISMO_WRITE_CAP) || 250;
+  while (mmWrites.length && mmWrites[0] < now - 3_600_000) mmWrites.shift();
+  if (mmWrites.length >= cap) return true;
+  mmWrites.push(now); return false;
+}
+const MM17_CI = new Map();   /* each scanner's check-ins file, by its version, so unchanged files aren't read again */
+export function __resetMmBudget() { MM_OWN_REPOS.clear(); mmWrites.length = 0; }
 async function githubOnce(method, path, body, extra) {
   let res;
+  if (mmOverCap(method, path)) return { status: 429, json: { message: 'MyMISMO is busy (its hourly share of saves is used up)' }, res: null };
   const request = fetch(GITHUB_API + path, {
     method,
     headers: {
-      Authorization: `Bearer ${env('GITHUB_TOKEN')}`,
+      Authorization: `Bearer ${githubTokenFor(path)}`,
       Accept: 'application/vnd.github+json',
       'Content-Type': 'application/json',
       'User-Agent': 'mismo-initiative-hub-save-relay',
@@ -574,6 +690,10 @@ const decodeBase64Utf8 = (b64) => Buffer.from(b64.replace(/\n/g, ''), 'base64').
 const encodeBase64Utf8 = (obj) => Buffer.from(JSON.stringify(obj, null, 2) + '\n', 'utf8').toString('base64');
 
 async function readFile(repo, branch, path) {
+  if (mm18IsHot(repo, path)) return mm18Read(repo, branch, path);   /* relay request 18: MyMISMO's live files */
+  return readFileGitHub(repo, branch, path);
+}
+async function readFileGitHub(repo, branch, path) {
   const { status, json } = await github('GET', `/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`);
   if (status === 404) return { status, data: null, sha: null };
   if (status !== 200) return { status, data: null, sha: null, message: json?.message };
@@ -1085,6 +1205,7 @@ async function membersData(proj, all, method, id, event, who) {
       next = sent;
     } else {
       next = {};
+      const t4 = await teamExpenseCheck(proj, id, stored, sent, who); if (t4) return t4;   /* see SAVE AND EMAIL CHECKS */
       for (const [k, d] of Object.entries(stored)) if (!membersOf(d).includes(me)) next[k] = d;        /* not theirs: exactly as stored */
       for (const [k, d] of Object.entries(sent)) {
         const old = stored[k], nm = membersOf(d);
@@ -1450,6 +1571,29 @@ async function acctUpdate(path, change, message) {
 }
 const BG_PATH = 'break-glass.json', LOG_PATH = 'access-log.json';
 const PREFS_PATH = 'prefs.json', PREFS_MAX_PINS = 60;   /* relay request 10: each person's pins */
+const BOOKMARKS_MAX_TOOLS = 60, BOOKMARKS_MAX_FOLDERS = 20;   /* the sign-in menu's bookmarks (Jonna, 28 Nov 2026) */
+/* A person's sign-in menu bookmarks, as the menu sends them: { same, items: [ {kind:'tool', key} | {kind:'folder', id,
+ * name, open, items:[{kind:'tool', key}]} ] }. Folders hold only tools (no folders in folders); each tool appears once;
+ * unknown kinds, bad keys and empty folders' names are dropped or defaulted; at most 60 tools and 20 folders. Returns
+ * null when it isn't a bookmarks object at all. */
+function cleanBookmarks(b){
+  if (!b || typeof b !== 'object' || Array.isArray(b) || !Array.isArray(b.items)) return null;
+  const seen = new Set(); let tools = 0, folders = 0;
+  const tool = x => { const key = x && typeof x.key === 'string' ? x.key.trim().toLowerCase().slice(0, 60) : '';
+    if (!x || x.kind !== 'tool' || !/^[a-z0-9][a-z0-9-]*$/.test(key) || seen.has(key) || tools >= BOOKMARKS_MAX_TOOLS) return null;
+    seen.add(key); tools++; return { kind: 'tool', key }; };
+  const items = [];
+  for (const x of b.items.slice(0, 200)) {
+    if (x && x.kind === 'folder') {
+      if (folders >= BOOKMARKS_MAX_FOLDERS) continue;
+      const id = typeof x.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(x.id) ? x.id : 'f' + (folders + 1);
+      const name = (typeof x.name === 'string' ? x.name.replace(/\s+/g, ' ').trim() : '').slice(0, 40) || 'Folder';
+      const kids = (Array.isArray(x.items) ? x.items.slice(0, 200) : []).map(tool).filter(Boolean);
+      folders++; items.push({ kind: 'folder', id, name, open: x.open !== false, items: kids });
+    } else { const t = tool(x); if (t) items.push(t); }
+  }
+  return { same: b.same === true, items };
+}
 
 /* Emails that match no account still count down and lock, in this container's memory, so the
  * warnings look the same whether or not an account exists and cannot be used to find out. */
@@ -1773,6 +1917,89 @@ async function codeRoute(event, proj) {
 }
 
 /* =====================================================================================
+* MISMO LINK HELP DESK (relay request 12; Jonna, 20 Nov 2026)
+* POST /mismo-link/helpdesk/submit, with no sign-in: the public help form at
+* resources.mismo.org/mismo-link/help/. Built like AGREEMENTS (relay request 11): it only adds; nothing is
+* read back through it. Each request becomes a ticket in data/helpdesk.json of the PRIVATE mismo-link-data
+* repository ({"docs":{"tickets/MLHD-00054":{...}}}), numbered after the highest ticket already there, where
+* MISMO Link HQ -> Help Desk reads it for people with MISMO Link access. An optional screenshot (image or PDF,
+* 3 MB at most) is kept in its own file, data/hdfile<number>.json, and listed on the ticket.
+* It sends NO email: Jonna's rule is that nothing goes out without a person sending it. The person sees their
+* ticket number on screen; Kellie picks the ticket up in the Help Desk and replies from Outlook.
+* Against misuse, as for ideas and agreements: an Origin from the project's own site; the hidden field; at least
+* 3 seconds between opening the page and sending; at most 5 requests an hour from one address and 60 an hour in
+* all (per running copy of the relay); 4.5 MB at most with a screenshot; every field checked.
+* ===================================================================================== */
+const HD_PROJECT = 'mismo-link', HD_PATH = 'data/helpdesk.json';
+const HD_TYPES = ['Question', "Something's not working", 'Feedback'];
+const HD_FILE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/pdf'];
+const HD_PER_IP_HOUR = 5, HD_ALL_HOUR = 60, HD_MIN_MS = 3000, HD_MAX_BYTES = 4_500_000, HD_MAX_FILE = 3 * 1024 * 1024;
+const hdSeen = { ip: new Map(), all: [] };
+function hdAllowed(ip, now) {
+const hour = now - 3_600_000;
+hdSeen.all = hdSeen.all.filter(t => t > hour);
+for (const [k, v] of hdSeen.ip) { const keep = v.filter(t => t > hour); if (keep.length) hdSeen.ip.set(k, keep); else hdSeen.ip.delete(k); }
+const mine = hdSeen.ip.get(ip) || [];
+if (mine.length >= HD_PER_IP_HOUR || hdSeen.all.length >= HD_ALL_HOUR) return false;
+mine.push(now); hdSeen.ip.set(ip, mine); hdSeen.all.push(now); return true;
+}
+function cleanHelp(b) {
+const problems = [], text = (v, max, one) => { let t = String(v ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\r\n?/g, '\n'); if (one) t = t.replace(/\s+/g, ' '); t = t.trim(); return t.length > max ? null : t; };
+const f = (key, max, one, need, say) => { const t = text(b[key], max, one); if (t === null) { problems.push(say + ' is too long (' + max + ' characters at most).'); return ''; } if (need && t.length < need) problems.push(say + ' is needed.'); return t; };
+const s = {
+name: f('name', 120, true, 2, 'Your name'), email: f('email', 200, true, 0, 'Work email').toLowerCase(),
+company: f('company', 200, true, 2, 'Company'), type: f('type', 40, true, 1, 'What you need'),
+text: f('text', 8000, false, 5, 'Tell us about it'), pageUrl: f('pageUrl', 300, true, 0, 'The page'), userAgent: f('userAgent', 400, true, 0, 'The browser')
+};
+if (!/^[^\s@]{1,64}@[^\s@]+\.[A-Za-z]{2,}$/.test(s.email)) problems.push('A work email address is needed.');
+if (s.type && !HD_TYPES.includes(s.type)) problems.push('Please choose what you need.');
+let file = null;
+if (b.file && typeof b.file === 'object') {
+const name = text(b.file.name, 200, true) || 'screenshot', type = String(b.file.type || ''), data = String(b.file.data || '');
+const m = data.match(/^data:([a-z]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/);
+const size = m ? Math.floor(m[2].length * 3 / 4) - (m[2].endsWith('==') ? 2 : m[2].endsWith('=') ? 1 : 0) : 0;
+if (!m || !HD_FILE_TYPES.includes(m[1]) || (type && type !== m[1])) problems.push('The screenshot must be an image or a PDF.');
+else if (size > HD_MAX_FILE) problems.push('The screenshot is over 3 MB.');
+else file = { name, type: m[1], size, data };
+}
+return { s, file, problems };
+}
+async function helpdeskSubmit(event, proj, headers) {
+if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN', message: 'This page only works from MISMO’s own site.' });
+if (String(event.body || '').length > HD_MAX_BYTES) return respond(413, { error: 'TOO_LARGE', message: 'That is more than the form sends. Try a smaller screenshot, or email linksupport@mismo.org.' });
+const parsed = parseBody(event); if (parsed.error) return parsed.error;
+const b = parsed.body || {}, now = Date.now();
+const started = Number(b.startedAt);
+if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < HD_MIN_MS) return respond(200, { ok: true, reference: null }); /* a robot: as if accepted, kept nowhere */
+const ip = (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+const { s, file, problems } = cleanHelp(b);
+if (problems.length) return respond(400, { error: 'INVALID', problems });
+if (!hdAllowed(ip, now)) return respond(429, { error: 'TOO_MANY', message: 'A few requests have just come from here. Please try again in an hour, or email linksupport@mismo.org.' });
+const at = new Date(now).toISOString(); let ref = null;
+const w = await updateRepoJson(proj.repo, proj.branch || 'main', HD_PATH, d => {
+d.docs = d.docs && typeof d.docs === 'object' ? d.docs : {};
+const n = Object.keys(d.docs).map(k => Number((k.match(/^tickets\/MLHD-(\d+)$/) || [])[1]) || 0).reduce((a, x) => Math.max(a, x), 0) + 1;
+ref = 'MLHD-' + String(n).padStart(5, '0');
+d.docs['tickets/' + ref] = {
+id: ref, at, source: 'Help form', status: 'New', ip,
+name: s.name, email: s.email, company: s.company, type: s.type, text: s.text, pageUrl: s.pageUrl, userAgent: s.userAgent,
+files: file ? [{ name: file.name, type: file.type, size: file.size, doc: 'hdfile' + ref.slice(5), at }] : [], log: []
+};
+return d;
+}, 'Help desk request');
+if (w.error) return respond(502, { error: 'NOT_SAVED', message: 'Your request couldn’t be saved just now. Please try again in a minute, or email linksupport@mismo.org.' });
+if (file) {
+/* The ticket is already saved; a screenshot that fails to save is noted on the ticket rather than losing the request. */
+const fw = await updateRepoJson(proj.repo, proj.branch || 'main', 'data/hdfile' + ref.slice(5) + '.json', () => ({ ...file, ticket: ref, at }), 'Help desk screenshot ' + ref);
+if (fw.error) {
+console.warn('helpdesk file:', ref, fw.error);
+await updateRepoJson(proj.repo, proj.branch || 'main', HD_PATH, d => { const t = d.docs && d.docs['tickets/' + ref]; if (t) { t.files = []; t.log = (t.log || []).concat([{ kind: 'note', at, by: 'Help form', text: 'They attached ' + file.name + ' but it could not be saved. Ask them to email it.' }]); } return d; }, 'Help desk screenshot not saved').catch(() => {});
+}
+}
+return respond(200, { ok: true, reference: ref });
+}
+
+/* =====================================================================================
  * MISMO LINK AI BETA AGREEMENTS (relay request 10; Jonna, 30 Oct 2026, sent as her request 11)
  * POST /mismo-link/agreements/submit, with no sign-in: the two public signing pages at
  * resources.mismo.org/mismo-link/sign/ (the company's SaaS Subscriber Agreement) and /user/ (each tester's
@@ -1938,6 +2165,7 @@ function cleanIdea(b) {
   return { idea, problems };
 }
 async function updateRepoJson(repo, branch, path, change, message) {
+  if (mm18IsHot(repo, path)) return mm18Update(repo, branch, path, change);   /* relay request 18 */
   for (let tries = 0; tries < 4; tries++) {
     const cur = await readFile(repo, branch, path);
     if (cur.status !== 200 && cur.status !== 404) return { error: 'UNREADABLE' };
@@ -2215,6 +2443,307 @@ async function mmsSaveCheck(id, body, who, repo, branch) {
   return null;
 }
 
+/* =====================================================================================
+ * THE CMS ACTIVITY LOG ONLY GROWS (relay request 13; Jonna, Nov 28, 2026; asked by the CMS on Nov 8)
+ * data/db-activity.json in project cms is written from the browser, one entry added for each change. A save may add
+ * entries; it may not change or remove one that is already there, for anyone (a platform administrator too: the log
+ * is the record). The CMS only ever adds (activity.add, and My Approvals' logActivity), so nothing it does today is
+ * refused. Entries are compared with their keys sorted. A save from a stale copy gets 409 CONFLICT first, the answer
+ * GitHub would give, so the page re-reads and adds again as it always has. /cms/commit can't write the log.
+ * Refused: 403 LOG_APPEND_ONLY, nothing written.
+ * ===================================================================================== */
+const CMS_PROJECT = 'cms', CMS_LOG = 'db-activity', CMS_LOG_PATH = 'data/db-activity.json';
+async function cmsLogCheck(body, repo, branch) {
+  const file = await readFile(repo, branch, CMS_LOG_PATH);
+  if (file.status !== 200 && file.status !== 404) return respond(502, { error: 'GITHUB', status: file.status, message: file.message });
+  if (file.corrupt) return respond(502, { error: 'CORRUPT', message: 'The committed data file is not valid JSON.' });
+  if (file.status === 200 && (body.sha || null) !== file.sha) return respond(409, { error: 'CONFLICT' });
+  const was = docsOf(file.status === 200 ? file.data : null), now = docsOf(body.content);
+  const k = Object.keys(was).find(k => !Object.prototype.hasOwnProperty.call(now, k) || canonOf(was[k]) !== canonOf(now[k]));
+  if (k) return respond(403, { error: 'LOG_APPEND_ONLY', id: k, message: 'The activity log only grows: an entry already in it can’t be changed or removed.' });
+  return null;
+}
+
+/* =====================================================================================
+ * WHO CHANGED WHAT, AND PUTTING A RECORD BACK (relay request 13; Jonna, Nov 28, 2026; asked by MISMO Media on Nov 8)
+ * Every save through /data is already committed under the name of the person who saved it. These two read routes let
+ * a page show that history and put an earlier version back:
+ *   GET /{project}/history/<id>            the last 30 saves of data/<id>.json, newest first:
+ *                                          { saves: [{ at: <commit sha>, when, by, message }] } (by = who saved)
+ *   GET /{project}/history/<id>?at=<sha>   that file as it was after that save: { data, at }
+ * Only for a project with "history": true in projects.json (MISMO Media: marketing-hq), and never for a members-only
+ * file or a project whose files are each person's own. Anyone who can read the tool can read its history. Putting a
+ * record back is an ordinary save through /data, so every save rule still applies to it.
+ * ===================================================================================== */
+const HISTORY_DEPTH = 30, COMMIT_SHA = /^[0-9a-f]{40}$/;
+async function historyRoute(proj, id, event, repo, branch) {
+  if (!proj.history) return respond(404, { error: 'NOT_FOUND' });
+  if (!DASHBOARD_ID.test(id) || RESERVED_IDS.has(id)) return respond(400, { error: 'BAD_ID' });
+  if (OWNED_FILES[proj.key] || (proj.membersOnly && Object.prototype.hasOwnProperty.call(proj.membersOnly, id)))
+    return respond(403, { error: 'NOT_ALLOWED', message: 'That file’s history isn’t shown: it is read one person at a time.' });
+  const path = `data/${id}.json`, at = String((event.queryStringParameters || {}).at || '');
+  if (at) {
+    if (!COMMIT_SHA.test(at)) return respond(400, { error: 'BAD_SHA' });
+    const res = await github('GET', `/repos/${repo}/contents/${path}?ref=${at}`);
+    if (res.status === 404 || res.status === 422) return respond(404, { error: 'NOT_FOUND' });
+    if (res.status !== 200) return respond(502, { error: 'GITHUB', status: res.status });
+    let content = res.json && res.json.content ? String(res.json.content) : null;
+    if (!content && res.json && res.json.sha) {   /* over 1 MB: fetched as a blob */
+      const blob = await github('GET', `/repos/${repo}/git/blobs/${res.json.sha}`);
+      if (blob.status !== 200) return respond(502, { error: 'GITHUB', status: blob.status });
+      content = String(blob.json.content || '');
+    }
+    try { return respond(200, { data: JSON.parse(decodeBase64Utf8(content.replace(/\s/g, ''))), at }); }
+    catch { return respond(502, { error: 'CORRUPT', message: 'That version is not valid JSON.' }); }
+  }
+  const res = await github('GET', `/repos/${repo}/commits?path=${encodeURIComponent(path)}&sha=${encodeURIComponent(branch)}&per_page=${HISTORY_DEPTH}`);
+  if (res.status !== 200 || !Array.isArray(res.json)) return respond(502, { error: 'GITHUB', status: res.status });
+  return respond(200, { saves: res.json.slice(0, HISTORY_DEPTH).map(c => ({ at: c.sha, when: c.commit && c.commit.author && c.commit.author.date || null,
+    by: c.commit && c.commit.author && c.commit.author.name || null, message: c.commit && c.commit.message || '' })) });
+}
+
+/* =====================================================================================
+ * SAVE AND EMAIL CHECKS FOR MEMBER 360, THE MEMBERSHIP DESK AND TEAM HQ (relay request 13; Jonna, Nov 28, 2026;
+ * asked by Member 360 and Team HQ on Nov 8). Every rule uses the person from the sign-in, never a name the page sends.
+ *
+ * Member 360 (rules 1 and 3 were already in place: View can't save; savedBy and savedAt are stamped):
+ *  2. Membership team accounts save in the Membership Desk, never in Member 360 (saves, commits and uploads). A
+ *     membership team account has access to membership-desk, isn't in People & Access's Staff section and isn't a
+ *     platform administrator.
+ *  4. A new email batch in data/outbox.json only from someone on the senders list, settings/main › shared ›
+ *     senderKeys in data/settings.json (a person's key is their email before the @).
+ *  5. The relay sets queuedBy on every new batch to the signed-in person, "Name <email>", the way the page writes it.
+ *  6. A batch's fromKey is the sender's own key. Not checked for internal notices (steps mention and health) or tests
+ *     whose recipients are all @mismo.org or @mba.org, or for platform administrators, who send from colleagues'
+ *     mailboxes by design (Send As).
+ *  7. Only a platform administrator changes settings/main › shared.
+ *  8. Ask Claude in Member 360 needs Edit, and has a daily limit per person (projects.json askPerDay, 60 by default;
+ *     counted per running copy of the relay, like the hourly limit).
+ * Team HQ (its admins are the see-all list on its expenses file in projects.json, today Jonna and Vanessa):
+ *  T1. mail-<person>, act-done-<person> and outlook-done-<person> are read and saved by that person only (people.json
+ *      gives each person's email). The Email and Outlook flows write to GitHub directly and aren't affected.
+ *  T2. profiles.json: each person reads and saves only their own entry (filed under their sign-in email).
+ *  T3. cal-<person>: everyone on Team HQ reads it; only the Outlook flows save it, so a save through the relay is refused.
+ *  T4. An expense row of your own can be changed only until it's submitted.
+ *  T5. receipts/<asset>-<name>: read only by those who can see the expense row it belongs to (its asset field).
+ * 9. Every refusal is logged in that tool's data/relay-denied.json { docs: { <id>: { at, who, name, file, rule, what,
+ *    enforced } } } (the last 500), which System Health reads through /data. Only the relay writes that file.
+ * Mode, per project in projects.json, "checks": "log" (the default: nothing is refused and every would-be refusal is
+ * logged; reads aren't filtered), "enforce" (refused with 403 or 429, and logged; reads filtered), or "off". The
+ * roll-out: a week on "log", read the log on System Health, enforce the Membership Desk, then Member 360 and Team HQ;
+ * setting "log" again turns it back.
+ * ===================================================================================== */
+const M360_PROJECT = 'member-360', DESK_PROJECT = 'membership-desk', TEAM_PROJECT = 'team-hq';
+const CHECKED = new Set([M360_PROJECT, DESK_PROJECT, TEAM_PROJECT]);
+const DENIED_ID = 'relay-denied', DENIED_PATH = 'data/relay-denied.json', DENIED_KEEP = 500;
+const INSIDE = /@(mismo|mba)\.org$/i, TEAM_OWN = /^(mail|act-done|outlook-done)-([a-z0-9-]+)$/, TEAM_CAL = /^cal-[a-z0-9-]+$/;
+const checksMode = proj => proj.checks || 'log';
+const enforcing = proj => checksMode(proj) === 'enforce';
+const keyOf = email => lowerOf(email).split('@')[0];
+const stampOf = who => `${who.name || lowerOf(who.email)} <${lowerOf(who.email)}>`;
+async function personOf(email) {
+  const dir = await loadAccess(); if (dir.error) return null;
+  return Object.entries(dir.people).find(([a]) => a.toLowerCase() === lowerOf(email))?.[1] || null;
+}
+async function logDenied(proj, who, file, rule, what, enforced) {
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const r = await updateRepoJson(proj.repo, proj.branch, DENIED_PATH, d => {
+    const docs = { ...docsOf(d) };
+    docs[id] = { at: new Date().toISOString(), who: lowerOf(who.email), name: who.name || '', file, rule: String(rule), what, enforced };
+    const keys = Object.keys(docs); for (const k of keys.slice(0, Math.max(0, keys.length - DENIED_KEEP))) delete docs[k];
+    return { docs };
+  }, `Relay check ${rule} ${enforced ? 'refused' : 'would refuse (log only)'}: ${file} (${who.name || lowerOf(who.email)})`);
+  if (r.error) console.warn('relay-denied:', r.error);
+}
+/* A rule broken: logged, and refused when the project enforces. Returns the refusal, or null to carry on. */
+async function checkDeny(proj, who, file, rule, status, error, message) {
+  const mode = checksMode(proj); if (mode === 'off') return null;
+  await logDenied(proj, who, file, rule, message, mode === 'enforce');
+  return mode === 'enforce' ? respond(status, { error, rule: String(rule), message }) : null;
+}
+async function membershipTeam(who) {
+  const p = await personOf(who.email);
+  return !!p && p.platformAdmin !== true && p.group !== 'staff' && !!normaliseRole((p.access || {})[DESK_PROJECT]);
+}
+const teamAdmins = proj => ((proj.membersOnly || {}).expenses || []);
+const isTeamAdmin = (proj, who) => teamAdmins(proj).includes(lowerOf(who.email));
+async function teamOwnerEmail(proj, personId) {
+  const f = await readFile(proj.repo, proj.branch, 'data/people.json');
+  const d = docsOf(f.status === 200 ? f.data : null)[personId];
+  return d && d.email ? lowerOf(d.email) : null;
+}
+
+/* Saves through /data (and Team HQ's reads of its private files). Returns { refused } or { content } or {}. */
+async function savesCheck(proj, id, method, body, who) {
+  if (id === DENIED_ID) return method === 'GET' ? {} : { refused: respond(403, { error: 'RELAY_ONLY', message: 'Only the relay writes the refusal log.' }) };
+  const file = `data/${id}.json`;
+  if (proj.key === TEAM_PROJECT) {
+    if (isTeamAdmin(proj, who)) return {};
+    const own = id.match(TEAM_OWN);
+    if (own) {
+      const owner = await teamOwnerEmail(proj, own[2]);
+      if (owner !== lowerOf(who.email)) {
+        if (method === 'GET' && !enforcing(proj)) return {};   /* reads: refused only when enforcing, and not logged before */
+        const r = await checkDeny(proj, who, file, 'T1', 403, 'OWNER_ONLY', 'That file is its owner’s only.'); return r ? { refused: r } : {};
+      }
+      return {};
+    }
+    if (TEAM_CAL.test(id) && method === 'PUT') {
+      const r = await checkDeny(proj, who, file, 'T3', 403, 'FLOWS_ONLY', 'Calendars are saved by the Outlook flows only.'); return r ? { refused: r } : {};
+    }
+    if (id === 'profiles') {
+      const me = lowerOf(who.email);
+      if (method === 'GET') {
+        if (!enforcing(proj)) return {};
+        const f = await readFile(proj.repo, proj.branch, file);
+        if (f.status !== 200 && f.status !== 404) return { refused: respond(502, { error: 'GITHUB', status: f.status }) };
+        const docs = docsOf(f.status === 200 ? f.data : null);
+        return { refused: respond(200, { data: { ...(f.data || {}), docs: docs[me] ? { [me]: docs[me] } : {} }, sha: f.sha || null, scope: 'own' }) };
+      }
+      const f = await readFile(proj.repo, proj.branch, file);
+      if (f.status !== 200 && f.status !== 404) return { refused: respond(502, { error: 'GITHUB', status: f.status }) };
+      const was = docsOf(f.status === 200 ? f.data : null), sent = docsOf(body && body.content);
+      if (enforcing(proj)) {   /* the page sends only what it was given (its own entry): everyone else's stay as they are */
+        if (Object.keys(sent).some(k => k !== me)) { const r = await checkDeny(proj, who, file, 'T2', 403, 'OWN_ENTRY_ONLY', 'You can change only your own board layout.'); if (r) return { refused: r }; }
+        if (f.status === 200 && (body.sha || null) !== f.sha) return { refused: respond(409, { error: 'CONFLICT' }) };
+        const docs = { ...was }; if (sent[me]) docs[me] = sent[me]; else delete docs[me];
+        return { content: { ...body.content, docs } };
+      }
+      if ([...new Set([...Object.keys(was), ...Object.keys(sent)])].some(k => k !== me && canonOf(was[k]) !== canonOf(sent[k])))
+        await checkDeny(proj, who, file, 'T2', 403, 'OWN_ENTRY_ONLY', 'You can change only your own board layout.');
+      return {};
+    }
+    return {};
+  }
+  if (proj.key !== M360_PROJECT || method !== 'PUT') return {};
+  if (await membershipTeam(who)) { const r = await checkDeny(proj, who, file, 2, 403, 'MEMBERSHIP_DESK_ONLY', 'Membership team accounts save in the Membership Desk, not Member 360.'); if (r) return { refused: r }; }
+  if (id !== 'outbox' && id !== 'settings') return {};
+  const cur = await readFile(proj.repo, proj.branch, file);
+  if (cur.status !== 200 && cur.status !== 404) return { refused: respond(502, { error: 'GITHUB', status: cur.status, message: cur.message }) };
+  if (cur.corrupt) return { refused: respond(502, { error: 'CORRUPT', message: 'The committed data file is not valid JSON.' }) };
+  if (cur.status === 200 && (body.sha || null) !== cur.sha) return { refused: respond(409, { error: 'CONFLICT' }) };
+  const was = docsOf(cur.status === 200 ? cur.data : null), now = docsOf(body.content);
+  const admin = (await isPlatformAdmin(lowerOf(who.email))).ok === true;
+  if (id === 'settings') {
+    if (!admin && canonOf((was['settings/main'] || {}).shared) !== canonOf((now['settings/main'] || {}).shared)) {
+      const r = await checkDeny(proj, who, file, 7, 403, 'ADMIN_ONLY', 'Only Jonna changes the Shared Rules.'); if (r) return { refused: r };
+    }
+    return {};
+  }
+  const fresh = Object.keys(now).filter(k => k.startsWith('outbox/') && !Object.prototype.hasOwnProperty.call(was, k));
+  if (!fresh.length) return {};
+  const set = await readFile(proj.repo, proj.branch, 'data/settings.json');
+  const shared = (docsOf(set.status === 200 ? set.data : null)['settings/main'] || {}).shared || {};
+  const senders = Array.isArray(shared.senderKeys) ? shared.senderKeys.map(lowerOf) : [];
+  const mine = keyOf(who.email), stamp = stampOf(who);
+  const content = JSON.parse(JSON.stringify(body.content)), docs = content.docs;
+  for (const k of fresh) {
+    const b = docs[k] && typeof docs[k] === 'object' ? docs[k] : {};
+    const rec = Array.isArray(b.recipients) ? b.recipients : [];
+    const inside = rec.length > 0 && rec.every(x => INSIDE.test(String((x && x.to) || '')));
+    if (!(inside && (b.step === 'mention' || b.step === 'health' || b.test === true))) {
+      if (!senders.includes(mine)) { const r = await checkDeny(proj, who, file, 4, 403, 'NOT_A_SENDER', 'Not set up to send from Member 360.'); if (r) return { refused: r }; }
+      else if (!admin && lowerOf(b.fromKey) !== mine) { const r = await checkDeny(proj, who, file, 6, 403, 'NOT_YOUR_MAILBOX', 'An email batch goes out from your own mailbox.'); if (r) return { refused: r }; }
+    }
+    docs[k] = { ...b, queuedBy: stamp };
+  }
+  if (Array.isArray(content.list)) {
+    const ids = new Set(fresh.map(k => k.split('/').pop()));
+    content.list = content.list.map(x => x && ids.has(x.id) ? { ...x, queuedBy: stamp } : x);
+  }
+  return { content };
+}
+
+/* /commit can't be used to step around those checks. Returns a refusal, or null. */
+async function commitCheck(proj, who, paths) {
+  const norm = x => String(x || '').replace(/\\/g, '/').split('/').filter(seg => seg && seg !== '.').join('/');
+  const ps = paths.map(norm);
+  if (ps.includes(DENIED_PATH)) return respond(403, { error: 'RELAY_ONLY', message: 'Only the relay writes the refusal log.' });
+  if (proj.key === M360_PROJECT) {
+    if (await membershipTeam(who)) { const r = await checkDeny(proj, who, ps.join(', '), 2, 403, 'MEMBERSHIP_DESK_ONLY', 'Membership team accounts save in the Membership Desk, not Member 360.'); if (r) return r; }
+    if (ps.includes('data/outbox.json')) { const r = await checkDeny(proj, who, 'data/outbox.json', 4, 403, 'DATA_ONLY', 'Email batches are queued through /data.'); if (r) return r; }
+    if (ps.includes('data/settings.json')) { const r = await checkDeny(proj, who, 'data/settings.json', 7, 403, 'DATA_ONLY', 'Settings are saved through /data.'); if (r) return r; }
+  }
+  if (proj.key === TEAM_PROJECT && !isTeamAdmin(proj, who)) {
+    const hit = ps.find(x => { const m = x.match(/^data\/([a-z0-9-]+)\.json$/); return m && (TEAM_OWN.test(m[1]) || TEAM_CAL.test(m[1]) || m[1] === 'profiles'); });
+    if (hit) { const r = await checkDeny(proj, who, hit, 'T1', 403, 'DATA_ONLY', 'That file is saved through /data.'); if (r) return r; }
+  }
+  return null;
+}
+
+/* T4: your own expense rows, until submitted. Called from the members-only save. Returns a refusal, or null. */
+async function teamExpenseCheck(proj, id, stored, sent, who) {
+  if (proj.key !== TEAM_PROJECT || id !== 'expenses') return null;
+  const me = lowerOf(who.email);
+  for (const [k, old] of Object.entries(stored)) {
+    if (!old || !old.submitted || !membersOf(old).includes(me)) continue;
+    if (!Object.prototype.hasOwnProperty.call(sent, k) || canonOf(sent[k]) !== canonOf(old)) {
+      const r = await checkDeny(proj, who, 'data/expenses.json', 'T4', 403, 'SUBMITTED', 'That expense has been submitted, so it can’t be changed here.');
+      if (r) return r;
+      break;
+    }
+  }
+  return null;
+}
+
+/* T5: a receipt is read only by those who can see its expense row. Enforcing only. Returns a refusal, or null. */
+async function teamReceiptCheck(proj, wanted, who) {
+  if (proj.key !== TEAM_PROJECT || !enforcing(proj) || !/^receipts\//.test(wanted) || isTeamAdmin(proj, who)) return null;
+  const asset = wanted.slice('receipts/'.length).split('-')[0], me = lowerOf(who.email);
+  const f = await readFile(proj.repo, proj.branch, 'data/expenses.json');
+  const rows = Object.values(docsOf(f.status === 200 ? f.data : null)).filter(r => r && r.asset === asset);
+  if (rows.some(r => membersOf(r).includes(me))) return null;
+  return checkDeny(proj, who, wanted, 'T5', 403, 'NOT_YOURS', 'That receipt belongs to someone else’s expense.');
+}
+/* rule 8: Ask Claude in Member 360 */
+const askDay = new Map();
+async function askCheck(proj, who) {
+  if (proj.key !== M360_PROJECT) return null;
+  if (who.role === 'view') { const r = await checkDeny(proj, who, '/ask', 8, 403, 'EDIT_ONLY', 'Asking Claude in Member 360 needs Edit access.'); if (r) return r; }
+  const me = lowerOf(who.email), now = Date.now(), day = (askDay.get(me) || []).filter(t => now - t < 86_400_000);
+  if (day.length >= proj.askPerDay) { const r = await checkDeny(proj, who, '/ask', 8, 429, 'DAILY_LIMIT', 'That’s today’s limit for asking Claude. It resets tomorrow.'); if (r) return r; }
+  day.push(now); askDay.set(me, day);
+  return null;
+}
+
+/* =====================================================================================
+ * MISMO MEDIA'S PUBLIC FORMS, GUARDED (relay request 13; Jonna, Nov 28, 2026; asked by MISMO Media on Nov 8)
+ * POST /marketing-hq/signups/submit, no sign-in: the subscribe, unsubscribe, request, Mic'd Up guest, Before You
+ * Download and answer-feedback forms send here instead of straight to the "MISMO Matters Sign-Ups" flow, so the flow's
+ * address comes out of the pages. The relay checks, then passes the form on unchanged to the flow
+ * (MEDIA_SIGNUPS_FLOW_URL) with a header only the relay knows (x-mismo-relay: MEDIA_SIGNUPS_FLOW_KEY); the flow turns
+ * away anything without it. Checks: from resources.mismo.org or a site in the project's formOrigins (www.mismo.org);
+ * form one of the project's signupForms (projects.json; by default subscribe, mismo-matters-unsubscribe,
+ * media-request, micdup-guest, work-product-download, ai-feedback); the hidden field website empty and at least
+ * 2 seconds on the page (startedAt), else answered as if accepted and passed on to no one; 20 an hour per address and
+ * 600 an hour in all; 64 kB at most. Pictures keep their own flow ("MISMO Media - Request Files").
+ * ===================================================================================== */
+const SU_PROJECT = 'marketing-hq', SU_MAX_BYTES = 65_536, SU_MIN_MS = 2000, SU_PER_IP = 20, SU_ALL = 600;
+const SU_FORMS = ['subscribe', 'mismo-matters-unsubscribe', 'media-request', 'micdup-guest', 'work-product-download', 'ai-feedback'];
+const suSeen = new Map(); let suAll = [];
+async function signupsSubmit(event, proj, headers) {
+  const origin = headers['origin'];
+  if (origin !== proj.origin && !fromListedSite(proj, '/signups/submit', origin)) return respond(403, { error: 'ORIGIN', message: 'This form only works from MISMO’s own site.' });
+  if (String(event.body || '').length > SU_MAX_BYTES) return respond(413, { error: 'TOO_LARGE' });
+  const parsed = parseBody(event, SU_MAX_BYTES); if (parsed.error) return parsed.error;
+  const b = parsed.body || {}, now = Date.now(), started = Number(b.startedAt);
+  const forms = proj.signupForms && proj.signupForms.length ? proj.signupForms : SU_FORMS;
+  if (typeof b.form !== 'string' || !forms.includes(b.form)) return respond(400, { error: 'FORM', message: 'That form isn’t one this takes.' });
+  if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < SU_MIN_MS) return respond(200, { ok: true });   /* a robot: as if accepted, sent nowhere */
+  const ip = (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+  const mine = (suSeen.get(ip) || []).filter(t => now - t < 3_600_000); suAll = suAll.filter(t => now - t < 3_600_000);
+  if (mine.length >= SU_PER_IP || suAll.length >= SU_ALL) return respond(429, { error: 'RATE_LIMITED', message: 'Too many just now. Please try again in a little while.' });
+  mine.push(now); suSeen.set(ip, mine); suAll.push(now);
+  const url = process.env.MEDIA_SIGNUPS_FLOW_URL, key = process.env.MEDIA_SIGNUPS_FLOW_KEY;
+  if (!url || !key) return respond(503, { error: 'NOT_SET_UP', message: 'This form isn’t connected yet.' });
+  const { website, startedAt, ...form } = b;
+  let res;
+  try { res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-mismo-relay': key }, body: JSON.stringify(form) }); }
+  catch (e) { return respond(502, { error: 'NOT_SENT', message: 'That didn’t go through. Please try again in a minute.' }); }
+  if (!res || res.status < 200 || res.status >= 300) return respond(502, { error: 'NOT_SENT', status: res && res.status, message: 'That didn’t go through. Please try again in a minute.' });
+  return respond(200, { ok: true });
+}
+
 const OWNED_FILES = {
   'hub-requests': {
     requests: { owner: d => d && d.createdBy && d.createdBy.email, adminsSeeAll: true, addOnly: true, prefix: 'REQ-',
@@ -2424,6 +2953,2435 @@ async function schedAnswer(event, proj, headers) {
   return respond(200, { ok: true });
 }
 
+
+/* =====================================================================================
+ * HUDDLE: DOODLE-STYLE GROUP POLLS (relay request 12; Jonna Critchley, Nov 2026)
+ * MISMO's own replacement for Doodle, for facilitators and staff (resources.mismo.org/huddle/). The organizer
+ * offers some times and sends the poll from their own Outlook; people mark which times work; the organizer picks one
+ * and sends their own calendar invite. Nothing reads anyone's calendar, and nothing is ever emailed to a respondent.
+ *
+ * Three routes with no sign-in, for poll.html:
+ *   GET  /huddle/group-poll/ready                                   -> { ok: true }, so the staff page knows links work
+ *   POST /huddle/group-poll/view   { p, k?, i?, v? }                -> what a respondent needs to see
+ *   POST /huddle/group-poll/answer { p, k?, i?, v?, name, email, answers, comment, startedAt, website }
+ * and one behind the sign-in, for the staff page:
+ *   GET  /huddle/group-poll/votes                                   -> the answers to the caller's own polls
+ *
+ * p is the poll id. A respondent gets in with ONE of:
+ *   k  the poll's shared link code (anyone the organizer sent the shared link to; like Doodle's link),
+ *   i  "<invitee id>.<code>", a personal link the organizer made for one named person,
+ *   v  "<voter id>.<code>", handed back by /answer so the same person can change their answers later.
+ * Every code is random, at least 16 characters, kept only in the PRIVATE data repository (a voter's code only as a
+ * sha-256 hash), compared in constant time, and travels in the link's #fragment, never in an address a server logs.
+ * A wrong code answers exactly as a missing poll does (404 NOT_FOUND).
+ *
+ * Where things live (the data repository named by the project):
+ *   data/polls.json  {docs:{<id>:{...}}}   the polls, members-only (see MEMBERS-ONLY FILES): written by the staff page.
+ *                                          Read here, never written here.
+ *   votes/votes.json {docs:{<poll id>:{voters:{<voter id>:{...}}}}}   the answers. Written ONLY by /answer. Outside
+ *                                          the project's writable and readable folders, so no page can read or write it
+ *                                          except through these routes; the staff page reads it through /votes.
+ * Keeping answers in their own file means a save from the staff page can never land on an answer it hasn't seen
+ * (the reason the Scheduler's links shipped switched off).
+ *
+ * view never returns an email address, a code, the invitee list, the log or anything the organizer keeps for
+ * themselves. In a hidden poll it returns no one else's name or answer at all, only which times are full.
+ * answer only ever adds or changes that one respondent's own answer.
+ * Against misuse, as the Scheduler's routes: only from the project's own site (Origin required); a field people never
+ * see (filled means a robot: answered as if accepted, kept nowhere); at least 2 seconds between the page opening and
+ * sending; per running copy, 120 views and 20 answers an hour from one address and 400 answers an hour in all;
+ * 16 kB at most; every field checked.
+ * The organizer is emailed (the same Power Automate mail flow) when someone answers, unless they turned that off.
+ * SWITCHED OFF until the huddle entry in projects.json says "groupPolls": true; until then every route here
+ * answers 404 NOT_FOUND, exactly as a relay without them does.
+ * ===================================================================================== */
+const GP_PROJECT = 'huddle', GP_POLLS = 'data/polls.json', GP_VOTES = 'votes/votes.json';
+const GP_SITE = 'https://resources.mismo.org/huddle/';
+const GP_VIEW_PER_IP = 120, GP_ANS_PER_IP = 20, GP_ANS_ALL = 400, GP_MIN_MS = 2000, GP_MAX_BYTES = 16_000;
+const gpSeen = { view: new Map(), ans: new Map(), all: [] };
+function gpAllowed(kind, ip, now) {
+  const hour = now - 3_600_000, map = gpSeen[kind], cap = kind === 'view' ? GP_VIEW_PER_IP : GP_ANS_PER_IP;
+  for (const [k, v] of map) { const keep = v.filter(t => t > hour); if (keep.length) map.set(k, keep); else map.delete(k); }
+  if (kind === 'ans') { gpSeen.all = gpSeen.all.filter(t => t > hour); if (gpSeen.all.length >= GP_ANS_ALL) return false; }
+  const mine = map.get(ip) || [];
+  if (mine.length >= cap) return false;
+  mine.push(now); map.set(ip, mine); if (kind === 'ans') gpSeen.all.push(now); return true;
+}
+export function __resetGroupPollLimits() { gpSeen.view.clear(); gpSeen.ans.clear(); gpSeen.all = []; }
+const gpSame = (a, b) => timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
+const gpHash = s => createHash('sha256').update('huddle:' + String(s)).digest('hex');
+const GP_CODE = /^[A-Za-z0-9_-]{16,64}$/, GP_PAIR = /^([a-z0-9]{1,16})\.([A-Za-z0-9_-]{16,64})$/;
+const gpStr = (v, max) => String(v ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\r\n?/g, '\n').trim().slice(0, max);
+/* the poll's status as a respondent sees it: a passed deadline closes it */
+function gpStatus(poll, now) {
+  if (poll.archived) return 'gone';
+  if (poll.status === 'scheduled') return 'scheduled';
+  if (poll.status === 'closed') return 'closed';
+  const dl = Number(poll.settings && poll.settings.deadline);
+  if (Number.isFinite(dl) && dl > 0 && now > dl) return 'closed';
+  return 'open';
+}
+/* which poll and which person a request names, or null. votes is the votes file (may be null for /view before reading). */
+function gpFind(pollsFile, votesFile, b) {
+  if (typeof b.p !== 'string' || !/^[a-z0-9]{6,24}$/.test(b.p)) return null;
+  const poll = pollsFile && pollsFile.docs && pollsFile.docs[b.p];
+  if (!poll || typeof poll !== 'object' || poll.archived) return null;
+  const voters = (votesFile && votesFile.docs && votesFile.docs[b.p] && votesFile.docs[b.p].voters) || {};
+  let voterId = null, inviteeId = null, ok = false;
+  if (typeof b.v === 'string') {
+    const m = GP_PAIR.exec(b.v); const vt = m && voters[m[1]];
+    if (vt && typeof vt.codeHash === 'string' && gpSame(vt.codeHash, gpHash(m[2]))) { voterId = m[1]; ok = true; }
+  }
+  if (typeof b.i === 'string') {
+    const m = GP_PAIR.exec(b.i); const inv = m && Array.isArray(poll.invitees) && poll.invitees.find(x => x && x.id === m[1] && !x.removed);
+    if (inv && typeof inv.code === 'string' && gpSame(inv.code, m[2])) {
+      inviteeId = inv.id; ok = true;
+      if (!voterId) { const mine = Object.entries(voters).find(([, x]) => x && x.invitee === inv.id); if (mine) voterId = mine[0]; }
+    }
+  }
+  if (!ok && typeof b.k === 'string' && GP_CODE.test(b.k) && typeof poll.code === 'string' && gpSame(poll.code, b.k)) ok = true;
+  if (!ok) return null;
+  return { poll, voters, voterId, inviteeId };
+}
+const gpIp = event => (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+function gpPre(event, proj, headers, kind) {
+  if (headers['origin'] !== proj.origin) return { error: respond(403, { error: 'ORIGIN', message: 'This page only works from MISMO’s own site.' }) };
+  if (String(event.body || '').length > GP_MAX_BYTES) return { error: respond(413, { error: 'TOO_LARGE' }) };
+  const parsed = parseBody(event); if (parsed.error) return { error: parsed.error };
+  if (!gpAllowed(kind, gpIp(event), Date.now())) return { error: respond(429, { error: 'TOO_MANY', message: 'Too many tries from here. Please wait a few minutes.' }) };
+  return { body: parsed.body || {} };
+}
+function gpOptions(poll) {
+  return (Array.isArray(poll.options) ? poll.options : []).filter(o => o && typeof o.id === 'string' && /^[a-z0-9]{1,16}$/.test(o.id))
+    .filter(o => (Number.isFinite(o.s) && Number.isFinite(o.e)) || (typeof o.d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.d)))
+    .map(o => o.d ? { id: o.id, d: o.d } : { id: o.id, s: o.s, e: o.e });
+}
+/* everyone who has answered, as the organizer sees them: link answers plus any the organizer typed in, less the removed */
+function gpEveryone(poll, voters) {
+  const gone = new Set(Array.isArray(poll.hiddenVoters) ? poll.hiddenVoters : []);
+  const out = [];
+  for (const [id, x] of Object.entries(voters || {})) if (x && !gone.has(id)) out.push({ id, ...x });
+  const manual = poll.manual && typeof poll.manual === 'object' ? poll.manual : {};
+  for (const [id, x] of Object.entries(manual)) if (x && !gone.has(id)) out.push({ id, ...x, manual: true });
+  return out;
+}
+const gpYes = (x, id, maybeCounts) => x && x.answers && (x.answers[id] === 'y' || (maybeCounts && x.answers[id] === 'm'));
+function gpFull(poll, everyone, exceptId) {
+  const limit = Number(poll.settings && poll.settings.limit);
+  if (!Number.isFinite(limit) || limit < 1) return [];
+  return gpOptions(poll).filter(o => everyone.filter(x => x.id !== exceptId && gpYes(x, o.id, true)).length >= limit).map(o => o.id);
+}
+async function gpRead(proj) {
+  const [pf, vf] = await Promise.all([readFile(proj.repo, proj.branch || 'main', GP_POLLS), readFile(proj.repo, proj.branch || 'main', GP_VOTES)]);
+  if ((pf.status !== 200 && pf.status !== 404) || (vf.status !== 200 && vf.status !== 404)) return { error: true };
+  return { polls: pf.data, votes: vf.data };
+}
+async function gpView(event, proj, headers) {
+  const pre = gpPre(event, proj, headers, 'view'); if (pre.error) return pre.error;
+  const f = await gpRead(proj); if (f.error) return respond(502, { error: 'UNREADABLE', message: 'This poll couldn’t be loaded just now.' });
+  const hit = gpFind(f.polls, f.votes, pre.body);
+  if (!hit) return respond(404, { error: 'NOT_FOUND' });
+  const { poll, voters, voterId, inviteeId } = hit, now = Date.now(), status = gpStatus(poll, now), s = poll.settings || {};
+  const everyone = gpEveryone(poll, voters);
+  const options = gpOptions(poll);
+  const mine = voterId && voters[voterId] ? voters[voterId] : null;
+  const inv = inviteeId ? poll.invitees.find(x => x.id === inviteeId) : null;
+  return respond(200, {
+    status, title: gpStr(poll.title, 200) || 'Meeting', about: gpStr(poll.about, 3000), where: gpStr(poll.where, 300),
+    duration: Number(poll.duration) || 30, tz: gpStr(poll.tz, 60) || 'America/New_York',
+    organizer: gpStr(poll.ownerName, 120), organizerEmail: gpStr(poll.owner, 200),
+    settings: { ifNeedBe: s.ifNeedBe !== false, hidden: s.hidden === true, oneVote: s.oneVote === true, limit: Number(s.limit) > 0 ? Number(s.limit) : 0,
+      askEmail: s.askEmail === 'off' ? 'off' : s.askEmail === 'optional' ? 'optional' : 'required', comments: s.comments !== false, deadline: Number(s.deadline) > 0 ? Number(s.deadline) : null },
+    options, chosen: status === 'scheduled' ? options.find(o => o.id === poll.chosen) || null : null,
+    /* other people: names and answers only, never emails; none at all in a hidden poll */
+    people: s.hidden === true ? [] : everyone.filter(x => x.id !== voterId).map(x => ({ name: gpStr(x.name, 80), answers: x.answers || {}, comment: s.comments !== false ? gpStr(x.comment, 1000) : '' })),
+    count: everyone.length,
+    full: gpFull(poll, everyone, voterId),
+    me: mine ? { name: gpStr(mine.name, 80), email: gpStr(mine.email, 200), answers: mine.answers || {}, comment: gpStr(mine.comment, 1000), at: mine.at || null }
+      : inv ? { name: gpStr(inv.name, 80), email: gpStr(inv.email, 200), answers: null, comment: '', at: null } : null
+  });
+}
+async function gpAnswer(event, proj, headers) {
+  const pre = gpPre(event, proj, headers, 'ans'); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now(), started = Number(b.startedAt);
+  if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < GP_MIN_MS) return respond(200, { ok: true });   /* a robot: as if accepted, kept nowhere */
+  const name = gpStr(b.name, 80), email = gpStr(b.email, 200).toLowerCase(), comment = gpStr(b.comment, 1000);
+  const problems = [];
+  if (!name) problems.push('Please add your name.');
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) problems.push('That email address doesn’t look right.');
+  if (String(b.comment ?? '').length > 1000) problems.push('The comment is too long (1,000 characters at most).');
+  const raw = b.answers && typeof b.answers === 'object' && !Array.isArray(b.answers) ? b.answers : {};
+  if (problems.length) return respond(400, { error: 'INVALID', problems });
+  /* read the poll first, outside the write, so most refusals cost no write at all */
+  const f = await gpRead(proj); if (f.error) return respond(502, { error: 'NOT_SAVED', message: 'Your answers couldn’t be saved just now. Please try again in a minute.' });
+  const first = gpFind(f.polls, f.votes, b);
+  if (!first) return respond(404, { error: 'NOT_FOUND' });
+  const poll = first.poll, s = poll.settings || {}, st = gpStatus(poll, now);
+  if (st !== 'open') return respond(409, { error: 'CLOSED', status: st, message: st === 'scheduled' ? 'A time has already been chosen for this meeting.' : 'This poll is closed.' });
+  if (s.askEmail !== 'off' && s.askEmail !== 'optional' && !email) return respond(400, { error: 'INVALID', problems: ['Please add your email address.'] });
+  const known = new Set(gpOptions(poll).map(o => o.id)), answers = {};
+  for (const [id, a] of Object.entries(raw)) {
+    if (!known.has(id)) continue;
+    if (a === 'y' || a === 'n' || (a === 'm' && s.ifNeedBe !== false)) answers[id] = a;
+  }
+  if (s.oneVote === true && Object.values(answers).filter(a => a === 'y' || a === 'm').length > 1) return respond(400, { error: 'INVALID', problems: ['This poll takes one choice only.'] });
+  if (!Object.values(answers).length) return respond(400, { error: 'INVALID', problems: ['Mark at least one time.'] });
+  let result = null, refused = null;
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', GP_VOTES, d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    const hit = gpFind(f.polls, d, b);                 /* the voter is looked up again in the copy being written */
+    if (!hit) { refused = respond(404, { error: 'NOT_FOUND' }); throw new Error('stop'); }
+    const doc = d.docs[b.p] = d.docs[b.p] && typeof d.docs[b.p] === 'object' ? d.docs[b.p] : {};
+    doc.voters = doc.voters && typeof doc.voters === 'object' ? doc.voters : {};
+    const everyone = gpEveryone(poll, doc.voters);
+    const full = new Set(gpFull(poll, everyone, hit.voterId));
+    const over = Object.entries(answers).filter(([id, a]) => (a === 'y' || a === 'm') && full.has(id)).map(([id]) => id);
+    if (over.length) { refused = respond(409, { error: 'FULL', options: over, message: 'Someone just took the last place at that time. Pick another.' }); throw new Error('stop'); }
+    let id = hit.voterId, code = null, isNew = false;
+    if (!id) {
+      do { id = randomBytes(6).toString('hex').slice(0, 10); } while (doc.voters[id] || (poll.manual && poll.manual[id]));
+      code = randomBytes(18).toString('base64url'); isNew = true;
+    }
+    const prev = doc.voters[id] || {};
+    doc.voters[id] = { name, email, answers, comment: s.comments === false ? '' : comment, at: now, created: prev.created || now,
+      invitee: hit.inviteeId || prev.invitee || null, codeHash: code ? gpHash(code) : prev.codeHash };
+    doc.updatedAt = now;
+    result = { id, code, isNew, everyone: gpEveryone(poll, doc.voters) };
+    return d;
+  }, `Someone answered a Huddle poll (${b.p})`).catch(() => (refused ? { refused: true } : { error: 'THROWN' }));
+  if (refused) return refused;
+  if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'Your answers couldn’t be saved just now. Please try again in a minute.' });
+  /* the organizer hears about it, unless they said not to; a failed email can't undo the save, so it is only logged */
+  if (s.notify !== false && typeof poll.owner === 'string' && /@/.test(poll.owner)) {
+    const opts = gpOptions(poll), yes = Object.values(answers).filter(a => a === 'y').length, mb = Object.values(answers).filter(a => a === 'm').length;
+    const answeredInv = new Set(result.everyone.map(x => x.invitee).filter(Boolean));
+    const waiting = (Array.isArray(poll.invitees) ? poll.invitees : []).filter(x => x && !x.removed && !answeredInv.has(x.id)).map(x => x.name || x.email);
+    const t = `Hello ${String(poll.ownerName || '').split(' ')[0] || 'there'},\n\n${name}${result.isNew ? ' answered' : ' changed their answers to'} your poll “${poll.title}”: ${yes} of ${opts.length} work${mb ? ', ' + mb + ' if need be' : ''}.` +
+      (comment && s.comments !== false ? `\n\nTheir comment: “${comment}”` : '') +
+      `\n\n${result.everyone.length} ${result.everyone.length === 1 ? 'person has' : 'people have'} answered so far.` +
+      (waiting.length ? ` Still waiting on: ${waiting.join(', ')}.` : '') +
+      `\n\nSee everyone’s answers in Huddle:\n${GP_SITE}#p=${b.p}`;
+    await sendMail({ kind: 'huddle-answer', to: poll.owner, subject: `${name} answered: ${poll.title}`, text: t, html: htmlOf(t) }).catch(e => console.warn('huddle mail:', e && e.message));
+  }
+  return respond(200, { ok: true, v: result.code ? `${result.id}.${result.code}` : null });
+}
+/* GET /huddle/group-poll/votes, signed in: the answers to every poll the caller is a member of (everything, for
+ * someone on the polls file's see-all list). Never the codes. View as sees none, as members-only files. */
+async function gpVotes(proj, who) {
+  const me = lowerOf(who.email), all = ((proj.membersOnly || {}).polls || []).includes(me);
+  if (who.viewAs) return respond(200, { docs: {}, hidden: true });
+  const f = await gpRead(proj); if (f.error) return respond(502, { error: 'UNREADABLE' });
+  const polls = docsOf(f.polls), votes = docsOf(f.votes), out = {};
+  for (const [id, p] of Object.entries(polls)) {
+    if (!all && !membersOf(p).includes(me)) continue;
+    const v = votes[id] && votes[id].voters ? votes[id].voters : {};
+    out[id] = { voters: Object.fromEntries(Object.entries(v).map(([k, x]) => { const { codeHash, ...rest } = x || {}; return [k, rest]; })), updatedAt: (votes[id] && votes[id].updatedAt) || null };
+  }
+  return respond(200, { docs: out });
+}
+
+/* =====================================================================================
+ * MYMISMO: SUMMIT ATTENDEES (relay request 13; Jonna Critchley, Nov 2026)
+ * MyMISMO (resources.mismo.org/mymismo/) is MISMO's own app, replacing the MBA Events app at MISMO's summits.
+ * Its agenda, speakers and sponsors are public files. This adds what needs to know who someone is: a summit's
+ * registered attendees sign in with their registration email and a one-time code, choose whether to be listed in
+ * the attendee directory, see the others who chose to be listed, and message them in the app.
+ *
+ * Who may sign in: only the people on the attendee list Summit HQ publishes (the project's attendeeFeed, in Summit
+ * HQ's PRIVATE data repository): { updated, summits: { <summit id>: { name, first, last,
+ *   people: [{ e (email, lower case), first, last, company, title }] } } }.
+ * Nobody else gets a code, and the answer never says whether an address is registered.
+ *
+ * Routes, none behind the staff sign-in (an attendee has no MISMO Resources account):
+ *   GET  /mymismo/att/ready                           -> { ok, summits: [{ id, name }] } (the summits sign-in is open for)
+ *   POST /mymismo/att/code    { email, summit, startedAt, website }   -> { ok: true } always (a code is emailed if listed)
+ *   POST /mymismo/att/verify  { email, summit, code }   -> { token, me, expiresAt }
+ * and, with that token (Authorization: Bearer):
+ *   GET  /mymismo/att/me                              -> { me }
+ *   PUT  /mymismo/att/profile { listed, title, company, about, linkedin }   -> { me }   (only the caller's own entry)
+ *   GET  /mymismo/att/directory                       -> { people: [...] }   listed attendees only, never an email
+ *   GET  /mymismo/att/messages                        -> { threads: [...] }  only the caller's own conversations
+ *   POST /mymismo/att/message { to, text }            -> { ok, thread }
+ *   POST /mymismo/att/block   { id, on }              -> { me }   a blocked person can no longer message the caller
+ *
+ * An attendee token is signed with a key derived from AUTH_SECRET for this purpose only, so it can never pass the staff
+ * sign-in (authenticate), and a staff token can never pass here. It names the attendee's id and summit, and lasts until
+ * three days after the summit's last day (45 days at most).
+ *
+ * Where things live (the project's own PRIVATE data repository, outside its writable and readable folders, so no page
+ * can read or write them except through these routes):
+ *   att/codes.json               { docs: { <attendee id>: { h (sha-256 of the code), exp, tries, sent: [times] } } }
+ *   att/<summit>/people.json     { docs: { <attendee id>: { name, title, company, about, linkedin, listed, blocked, joined, at } } }
+ *   att/<summit>/messages.json   { docs: { <thread id>: { p: [id, id], m: [{ f, t, at }], at } } }
+ * An attendee id is the first 16 hex characters of sha-256("mymismo:<summit>:<email>"): no email is stored in
+ * people.json or messages.json, and none is ever returned except the caller's own.
+ *
+ * Against misuse, as the other public routes: Origin must be the project's site; a hidden field and a 3-second minimum
+ * on /code; per running copy, codes: 5 an hour from one address, 3 an hour to one email, 300 an hour in all; verify: 20
+ * an hour from one address, and a code is spent after 5 wrong tries; messages: 60 an hour from one attendee, 1,000
+ * characters each, and only to someone listed or already in a conversation with the sender who hasn't blocked them;
+ * profile saves: 30 an hour; reads: 900 an hour each (the app checks for messages about once a minute while open).
+ * The only email sent is the sign-in code, to the person who asked for it (kind mymismo-code, through the same Power
+ * Automate mail flow). Nothing else is ever emailed.
+ * SWITCHED OFF until the mymismo entry in projects.json says "attendees": true; until then every route here answers
+ * 404 NOT_FOUND, exactly as a relay without them does.
+ * ===================================================================================== */
+const MM_PROJECT = 'mymismo', MM_CODES = 'att/codes.json';
+const MM_SUMMIT = /^[a-z0-9][a-z0-9-]{0,30}$/, MM_ID = /^[0-9a-f]{16}$/;
+const MM_CODE_TTL_MS = 15 * 60_000, MM_CODE_TRIES = 5, MM_MIN_MS = 3000, MM_MAX_BYTES = 16_000;
+/* Per address limits are high because a whole hotel's Wi-Fi reaches the relay from one address (Jonna's load test, Nov 27,
+ * 2026); each email address still gets only 3 codes an hour, and codeAll stays under what one Outlook mailbox sends
+ * (30 a minute, 1,800 an hour). */
+const MM_LIMITS = { code: 600, codeEmail: 3, codeAll: 1500, verify: 1500, msg: 60, profile: 30, read: 900 };
+const mmSeen = new Map();   /* "<kind>:<who>" -> [times], per running copy */
+function mmAllowed(kind, who, cap, now) {
+  const hour = now - 3_600_000, key = kind + ':' + who, mine = (mmSeen.get(key) || []).filter(t => t > hour);
+  if (mine.length >= cap) { mmSeen.set(key, mine); return false; }
+  mine.push(now); mmSeen.set(key, mine);
+  if (mmSeen.size > 20_000) for (const [k, v] of mmSeen) if (!v.some(t => t > hour)) mmSeen.delete(k);
+  return true;
+}
+/* The mymismo entry in projects.json: 'attendees': true switches the routes on (only for this project), and
+ * 'attendeeFeed' {repo, branch, path} names Summit HQ's attendee list, in a repository of the same owner, under data/,
+ * ending .json. Off unless both are right. Read here rather than in projectConfig so this request touches nothing shared. */
+async function mmConfig(proj) {
+  if (!proj || proj.key !== MM_PROJECT) return null;
+  const raw = (await projects())[MM_PROJECT];
+  if (!raw || raw.attendees !== true) return null;
+  const feed = feedOf(raw.attendeeFeed);
+  return feed ? { ...proj, attendeeFeed: feed } : null;
+}
+/* where MyMISMO's attendee list is read from, or null */
+function feedOf(f) {
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+  if (typeof f.repo !== 'string' || !/^[^/]+\/[^/]+$/.test(f.repo) || !sameOwner(f.repo, process.env.PROJECTS_REPO)) return null;
+  if (typeof f.path !== 'string' || !/^data\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*\.json$/.test(f.path) || f.path.includes('..')) return null;
+  return { repo: f.repo, branch: typeof f.branch === 'string' && /^[A-Za-z0-9._\/-]{1,60}$/.test(f.branch) ? f.branch : 'main', path: f.path };
+}
+
+export function __resetMyMismoLimits() { mmSeen.clear(); mmFeedCache.at = 0; mmFeedCache.value = null; }
+const mmSecret = () => createHmac('sha256', process.env.AUTH_SECRET || '').update('mymismo-attendee-token-v1').digest('hex');
+const mmIdOf = (summit, email) => createHash('sha256').update(`mymismo:${summit}:${email}`).digest('hex').slice(0, 16);
+const mmHash = code => createHash('sha256').update('mymismo-code:' + String(code)).digest('hex');
+const mmStr = (v, max) => String(v ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\r\n?/g, '\n').trim().slice(0, max);
+const mmIp = event => (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+const mmEmailOk = e => /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(e);
+const mmPeoplePath = s => `att/${s}/people.json`, mmMsgPath = s => `att/${s}/messages.json`;
+const mmThreadId = (a, b) => [a, b].sort().join('-');
+
+/* Summit HQ's attendee list, cached for a minute so a burst of sign-ins costs one read */
+const mmFeedCache = { at: 0, value: null };
+async function mmFeed(proj) {
+  const now = Date.now();
+  if (mmFeedCache.value && now - mmFeedCache.at < 60_000) return mmFeedCache.value;
+  const f = proj.attendeeFeed; if (!f) return { error: true };
+  const r = await readFile(f.repo, f.branch, f.path);
+  if (r.status !== 200 || !r.data || typeof r.data !== 'object') return mmFeedCache.value || { error: true };
+  const summits = {};
+  for (const [id, s] of Object.entries(r.data.summits || {})) {
+    if (!MM_SUMMIT.test(id) || !s || typeof s !== 'object') continue;
+    const people = new Map();
+    for (const p of Array.isArray(s.people) ? s.people : []) {
+      const e = mmStr(p && p.e, 254).toLowerCase(); if (!mmEmailOk(e)) continue;
+      people.set(e, { first: mmStr(p.first, 60), last: mmStr(p.last, 60), company: mmStr(p.company, 120), title: mmStr(p.title, 120),
+        reg: (Array.isArray(p.reg) ? p.reg : []).map(x => mmStr(x, 12)).filter(x => /^\d{4,12}$/.test(x)).slice(0, 5) });   /* relay request 17: registration numbers (CN-055) */
+    }
+    /* Summit HQ's list has MISMO staff twice: their registration (with their title) and the staff roster (just "MISMO").
+       The roster entry still signs in, as the same person as their registration, and isn't listed a second time. */
+    const byName = new Map(), plain = p => /^mismo$/i.test(p.company.trim()) && !p.title.trim();
+    for (const [e, p] of people) { const k = `${p.first} ${p.last}`.trim().toLowerCase(); if (k) (byName.get(k) || byName.set(k, []).get(k)).push(e); }
+    for (const list of byName.values()) {
+      const keep = list.length > 1 && list.find(e => !plain(people.get(e)));
+      if (keep) for (const e of list) if (plain(people.get(e))) people.get(e).dir = keep;
+    }
+    const ids = new Map(); for (const [e, p] of people) if (!p.dir) ids.set(mmIdOf(id, e), p);   /* relay request 15: the whole registration list is the directory */
+    const byReg = new Map(); for (const p of people.values()) for (const x of p.reg || []) if (!byReg.has(x)) byReg.set(x, p);   /* relay request 17: name tag lookups */
+    summits[id] = { name: mmStr(s.name, 120), first: mmStr(s.first, 10), last: mmStr(s.last, 10), people, ids, byReg };
+  }
+  mmFeedCache.at = now; mmFeedCache.value = { summits };
+  return mmFeedCache.value;
+}
+/* sign-in is open for a summit from when it is listed until three days after its last day */
+function mmOpen(s, now) {
+  const end = Date.parse(s.last + 'T00:00:00Z');
+  return !Number.isFinite(end) || now < end + 4 * 86_400_000;
+}
+function mmPre(event, proj, headers) {
+  if (headers['origin'] !== proj.origin) return { error: respond(403, { error: 'ORIGIN', message: 'MyMISMO only works from MISMO’s own site.' }) };
+  if (String(event.body || '').length > MM_MAX_BYTES) return { error: respond(413, { error: 'TOO_LARGE' }) };
+  const parsed = parseBody(event, MM_MAX_BYTES); if (parsed.error) return { error: parsed.error };
+  return { body: parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body) ? parsed.body : {} };
+}
+function mmWho(headers) {
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  if (!auth.startsWith('Bearer ') || !process.env.AUTH_SECRET) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
+  const t = verifyToken(auth.slice(7).trim(), mmSecret());
+  if (t.error || t.kind !== 'mymismo-attendee' || !MM_ID.test(String(t.sub)) || !MM_SUMMIT.test(String(t.s))) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
+  return { id: t.sub, summit: t.s, email: t.e, name: t.n, review: t.rv === 1 };
+}
+function mmPublic(id, p) {
+  return { id, name: mmStr(p.name, 120), title: mmStr(p.title, 120), company: mmStr(p.company, 120), about: mmStr(p.about, 600), linkedin: mmStr(p.linkedin, 200),
+    website: mmStr(p.website, 200), phone: mmStr(p.phone, 30), email: p.showEmail === true ? mmStr(p.contactEmail, 254) : '', photo: Number(p.photo) || 0, joined: true };
+}
+/* relay request 15: everyone registered is in the directory unless they hide themselves (hidden: true); listed is kept for the app */
+function mmMe(id, p, email) {
+  return { ...mmPublic(id, p), email, showEmail: p.showEmail === true, listed: p.hidden !== true, hidden: p.hidden === true, blocked: Array.isArray(p.blocked) ? p.blocked.filter(x => MM_ID.test(x)) : [] };
+}
+async function mmReadPeople(proj, summit) {
+  const r = await readFile(proj.repo, proj.branch || 'main', mmPeoplePath(summit));
+  if (r.status !== 200 && r.status !== 404) return { error: true };
+  return { docs: (r.data && r.data.docs && typeof r.data.docs === 'object') ? r.data.docs : {} };
+}
+
+async function mmCode(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now(), started = Number(b.startedAt);
+  const fine = respond(200, { ok: true });
+  if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < MM_MIN_MS) return fine;   /* a robot: as if sent, nothing sent */
+  const email = mmStr(b.email, 254).toLowerCase(), summit = mmStr(b.summit, 31);
+  if (!mmEmailOk(email)) return respond(400, { error: 'INVALID', problems: ['That email address doesn’t look right.'] });
+  if (!MM_SUMMIT.test(summit)) return respond(400, { error: 'INVALID', problems: ['Pick the summit you’re registered for.'] });
+  if (!mmAllowed('code', mmIp(event), MM_LIMITS.code, now) || !mmAllowed('codeAll', 'all', MM_LIMITS.codeAll, now))
+    return respond(429, { error: 'TOO_MANY', message: 'Too many codes asked for from here. Please wait a few minutes.' });
+  if (await mm15Review(email).catch(() => null)) return fine;   /* relay request 15: the reviewers' sign-in uses its fixed code */
+  const feed = await mmFeed(proj); if (feed.error) return respond(502, { error: 'UNAVAILABLE', message: 'Sign-in is briefly unavailable. Please try again in a minute.' });
+  const s = feed.summits[summit], person = s && s.people.get(email);
+  if (!s || !person || !mmOpen(s, now)) return fine;   /* the same answer whether or not the address is registered */
+  if (!mmAllowed('codeEmail', email, MM_LIMITS.codeEmail, now)) return fine;
+  const id = mmIdOf(summit, email), code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', mm18Shard(proj.repo, MM_CODES, id), d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    for (const [k, v] of Object.entries(d.docs)) if (!v || !(v.exp > now - 86_400_000)) delete d.docs[k];   /* tidy: a day after expiry */
+    d.docs[id] = { h: mmHash(code), exp: now + MM_CODE_TTL_MS, tries: 0, s: summit };
+    return d;
+  }, 'MyMISMO sign-in code');
+  if (!w || w.error) return respond(502, { error: 'UNAVAILABLE', message: 'Sign-in is briefly unavailable. Please try again in a minute.' });
+  const first = person.first || 'there';
+  const t = `Hello ${first},\n\nYour MyMISMO sign-in code is ${code}. It works once, for 15 minutes.\n\nIf you didn’t ask for it, you can ignore this email.\n\nMISMO`;
+  await sendMail({ kind: 'mymismo-code', to: email, subject: `${code} is your MyMISMO sign-in code`, text: t, html: htmlOf(t) }).catch(e => console.warn('mymismo code mail:', e && e.message));
+  return fine;
+}
+
+async function mmVerify(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now();
+  if (!mmAllowed('verify', mmIp(event), MM_LIMITS.verify, now)) return respond(429, { error: 'TOO_MANY', message: 'Too many tries from here. Please wait a few minutes.' });
+  const email = mmStr(b.email, 254).toLowerCase(), summit = mmStr(b.summit, 31), code = mmStr(b.code, 12).replace(/\s+/g, '');
+  const wrong = respond(401, { error: 'WRONG_CODE', message: 'That code isn’t right, or it has expired. Ask for a new one.' });
+  if (!mmEmailOk(email) || !MM_SUMMIT.test(summit) || !/^\d{6}$/.test(code)) return wrong;
+  const id = mmIdOf(summit, email);
+  const rv = await mm15Review(email).catch(() => null);
+  if (rv) {   /* relay request 15: the app reviewers' sign-in */
+    const fd = await mmFeed(proj), rs = !fd.error && fd.summits[summit];
+    if (!rs || !mmOpen(rs, now) || !mm15ReviewOk(rv, code)) return wrong;
+    const pr = await updateRepoJson(proj.repo, proj.branch || 'main', mmPeoplePath(summit), d => {
+      d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+      if (!d.docs[id] || d.docs[id].deleted) d.docs[id] = { name: 'App Review', title: 'App Reviewer', company: 'MISMO', about: '', linkedin: '', hidden: true, review: true, blocked: [], joined: now, at: now };
+      d.docs[id].hidden = true; d.docs[id].review = true; return d;
+    }, 'MyMISMO app review sign-in').catch(() => null);
+    if (!pr || pr.error) return respond(502, { error: 'UNAVAILABLE', message: 'Sign-in is briefly unavailable. Please try again in a minute.' });
+    const exp = Math.floor((now + 30 * 86_400_000) / 1000);
+    const token = signToken({ kind: 'mymismo-attendee', sub: id, s: summit, e: email, n: 'App Review', rv: 1, iat: Math.floor(now / 1000), exp }, mmSecret());
+    return respond(200, { token, me: mmMe(id, pr.data.docs[id], email), expiresAt: new Date(exp * 1000).toISOString() });
+  }
+  let good = false, refused = null;
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', mm18Shard(proj.repo, MM_CODES, id), d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    const c = d.docs[id];
+    if (!c || !(c.exp > now) || c.tries >= MM_CODE_TRIES || c.s !== summit) { refused = wrong; throw new Error('stop'); }
+    if (hashesMatch(c.h, mmHash(code))) { good = true; delete d.docs[id]; }   /* a code works once */
+    else c.tries = (c.tries || 0) + 1;
+    return d;
+  }, 'MyMISMO sign-in').catch(() => (refused ? { refused: true } : { error: 'THROWN' }));
+  if (refused) return refused;
+  if (!w || w.error) return respond(502, { error: 'UNAVAILABLE', message: 'Sign-in is briefly unavailable. Please try again in a minute.' });
+  if (!good) return wrong;
+  const feed = await mmFeed(proj); const s = !feed.error && feed.summits[summit], person = s && s.people.get(email);
+  if (!person) return wrong;
+  const pid = person.dir ? mmIdOf(summit, person.dir) : id, reg = person.dir ? s.people.get(person.dir) : person;   /* staff roster address: the same person as their registration */
+  /* first sign-in makes their entry, from the registration; never listed until they say so */
+  const p = await updateRepoJson(proj.repo, proj.branch || 'main', mmPeoplePath(summit), d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    if (!d.docs[pid] || d.docs[pid].deleted) d.docs[pid] = { name: `${reg.first} ${reg.last}`.trim(), title: reg.title, company: reg.company, about: '', linkedin: '', hidden: false, blocked: [], joined: now, at: now };
+    return d;
+  }, 'MyMISMO attendee signed in');
+  if (!p || p.error) return respond(502, { error: 'UNAVAILABLE', message: 'Sign-in is briefly unavailable. Please try again in a minute.' });
+  const end = Date.parse(s.last + 'T00:00:00Z'), exp = Math.floor(Math.min(Number.isFinite(end) ? end + 4 * 86_400_000 : now + 45 * 86_400_000, now + 45 * 86_400_000) / 1000);
+  const me = p.data.docs[pid];
+  const token = signToken({ kind: 'mymismo-attendee', sub: pid, s: summit, e: email, n: me.name, iat: Math.floor(now / 1000), exp }, mmSecret());
+  return respond(200, { token, me: mmMe(pid, me, email), expiresAt: new Date(exp * 1000).toISOString() });
+}
+
+async function mmSigned(method, subPath, event, proj, headers) {
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN', message: 'MyMISMO only works from MISMO’s own site.' });
+  const who = mmWho(headers); if (who.error) return who.error;
+  const now = Date.now(), branch = proj.branch || 'main';
+  if (method === 'GET') {
+    if (!mmAllowed('read', who.id, MM_LIMITS.read, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a minute.' });
+    const ppl = await mmReadPeople(proj, who.summit); if (ppl.error) return respond(502, { error: 'UNAVAILABLE' });
+    const mine = ppl.docs[who.id];
+    if (!mine || mine.deleted) return respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' });
+    if (subPath === '/att/me') return respond(200, { me: mmMe(who.id, mine, who.email) });
+    if (subPath === '/att/directory') {   /* relay request 15: every registrant (name, title, company), with the profile they filled in if they did */
+      const feed = await mmFeed(proj), s = !feed.error && feed.summits[who.summit], people = [], seen = new Set([who.id]);
+      for (const [id, p] of Object.entries(ppl.docs)) { seen.add(id); if (p && p.hidden !== true && id !== who.id) people.push(mmPublic(id, p)); }
+      if (s) for (const [id, p] of s.ids) if (!seen.has(id)) people.push({ id, name: `${p.first} ${p.last}`.trim(), title: p.title, company: p.company, about: '', linkedin: '', website: '', phone: '', email: '', photo: 0, joined: false });
+      if (who.review) {   /* the app reviewers only ever see MISMO's chosen contacts */
+        const rv = await mm15Review().catch(() => null), ok = new Set((rv ? rv.contacts : []).map(e => mmIdOf(who.summit, e)));
+        people.splice(0, people.length, ...people.filter(x => ok.has(x.id)));
+      }
+      people.sort((a, c) => a.name.localeCompare(c.name));
+      return respond(200, { people, listed: mine.hidden !== true });
+    }
+    if (subPath === '/att/photo') {   /* relay request 15: a headshot, for signed-in attendees only */
+      const id = String((event.queryStringParameters || {}).id || '');
+      if (!MM_ID.test(id) || !ppl.docs[id] || ppl.docs[id].hidden === true || !ppl.docs[id].photo) return respond(404, { error: 'NOT_FOUND' });
+      const r = await readFile(proj.repo, branch, `att/${who.summit}/photos/${id}.json`);
+      if (r.status !== 200 || !r.data || !r.data.s) return respond(404, { error: 'NOT_FOUND' });
+      return respond(200, { s: String(r.data.s), v: Number(r.data.v) || 0 });
+    }
+    if (subPath === '/att/messages') {
+      const r = await readFile(proj.repo, branch, mmMsgPath(who.summit)); if (r.status !== 200 && r.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+      const docs = (r.data && r.data.docs) || {}, blocked = new Set(Array.isArray(mine.blocked) ? mine.blocked : []);
+      const threads = [];
+      for (const [tid, t] of Object.entries(docs)) {
+        if (!t || !Array.isArray(t.p) || !t.p.includes(who.id)) continue;
+        const other = t.p.find(x => x !== who.id); if (!other) continue;
+        const op = ppl.docs[other] || {};
+        threads.push({ id: tid, with: { ...mmPublic(other, op), blocked: blocked.has(other) }, at: t.at || 0,
+          m: (Array.isArray(t.m) ? t.m : []).slice(-200).map(x => ({ mine: x.f === who.id, t: mmStr(x.t, 1000), at: x.at })) });
+      }
+      threads.sort((a, c) => c.at - a.at);
+      return respond(200, { threads });
+    }
+    return respond(404, { error: 'NOT_FOUND' });
+  }
+  if (method === 'PUT' && subPath === '/att/my-photo') return mm15Photo(event, proj, headers, who, now);   /* relay request 15: larger body than the rest */
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body;
+  if (method === 'POST' && (subPath === '/att/report' || subPath === '/att/delete')) return mm15AttExtra(subPath, proj, who, b, now);   /* relay request 15 */
+  if ((subPath === '/att/message' || subPath === '/att/profile') && mm15Bad([b.text, b.about, b.title, b.company].filter(x => typeof x === 'string').join(' '), await mm15Words().catch(() => [])))
+    return respond(400, { error: 'NOT_ALLOWED_WORDS', problems: ['Please keep it professional: that has words MyMISMO doesn’t allow.'] });   /* relay request 15: App Store rule 1.2 */
+  if (method === 'PUT' && subPath === '/att/profile') {
+    if (!mmAllowed('profile', who.id, MM_LIMITS.profile, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
+    const linkedin = mmStr(b.linkedin, 200), website = mmStr(b.website, 200), phone = mmStr(b.phone, 30);
+    if (linkedin && !/^https:\/\/([a-z]{2,3}\.)?linkedin\.com\/[^\s<>"']+$/i.test(linkedin)) return respond(400, { error: 'INVALID', problems: ['The LinkedIn address should start with https://www.linkedin.com/'] });
+    if (website && !/^https?:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[^\s<>"']*)?$/i.test(website)) return respond(400, { error: 'INVALID', problems: ['The website should start with https://'] });
+    if (phone && !/^[+0-9() .-]{7,30}$/.test(phone)) return respond(400, { error: 'INVALID', problems: ['The phone number should only have numbers, spaces and + ( ) - .'] });
+    let out = null, gone = false;
+    const w = await updateRepoJson(proj.repo, branch, mmPeoplePath(who.summit), d => {
+      d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+      const p = d.docs[who.id]; if (!p || p.deleted) { gone = true; throw new Error('stop'); }
+      if ('listed' in b) p.hidden = b.listed !== true;   /* relay request 15 */
+      if ('hidden' in b) p.hidden = b.hidden === true;
+      if ('website' in b) p.website = website;
+      if ('phone' in b) p.phone = phone;
+      if ('showEmail' in b) { p.showEmail = b.showEmail === true; p.contactEmail = p.showEmail ? who.email : ''; }
+      if ('title' in b) p.title = mmStr(b.title, 120);
+      if ('company' in b) p.company = mmStr(b.company, 120);
+      if ('about' in b) p.about = mmStr(b.about, 600);
+      if ('linkedin' in b) p.linkedin = linkedin;
+      p.at = now; out = p; return d;
+    }, 'MyMISMO attendee updated their profile').catch(() => (gone ? { gone: true } : { error: 'THROWN' }));
+    if (gone) return respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' });
+    if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'Your changes couldn’t be saved just now. Please try again.' });
+    return respond(200, { me: mmMe(who.id, out, who.email) });
+  }
+  if (method === 'POST' && subPath === '/att/block') {
+    if (!MM_ID.test(String(b.id)) || b.id === who.id) return respond(400, { error: 'INVALID' });
+    let out = null;
+    const w = await updateRepoJson(proj.repo, branch, mmPeoplePath(who.summit), d => {
+      d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+      const p = d.docs[who.id]; if (!p || p.deleted) throw new Error('stop');
+      const set = new Set(Array.isArray(p.blocked) ? p.blocked : []);
+      if (b.on === false) set.delete(b.id); else set.add(b.id);
+      p.blocked = [...set].slice(0, 500); out = p; return d;
+    }, 'MyMISMO attendee blocked someone').catch(() => ({ error: 'THROWN' }));
+    if (!w || w.error) return respond(502, { error: 'NOT_SAVED' });
+    return respond(200, { me: mmMe(who.id, out, who.email) });
+  }
+  if (method === 'POST' && subPath === '/att/message') {
+    const text = mmStr(b.text, 2000), to = String(b.to || '');
+    if (!MM_ID.test(to) || to === who.id) return respond(400, { error: 'INVALID', problems: ['Pick who to message.'] });
+    if (!text) return respond(400, { error: 'INVALID', problems: ['Write a message first.'] });
+    if (text.length > 1000) return respond(400, { error: 'INVALID', problems: ['Messages are 1,000 characters at most.'] });
+    if (!mmAllowed('msg', who.id, MM_LIMITS.msg, now)) return respond(429, { error: 'TOO_MANY', message: 'You’ve sent a lot of messages. Please wait a few minutes.' });
+    const ppl = await mmReadPeople(proj, who.summit); if (ppl.error) return respond(502, { error: 'NOT_SENT', message: 'Your message couldn’t be sent just now. Please try again.' });
+    const me = ppl.docs[who.id], them = ppl.docs[to];
+    if (!me || me.deleted) return respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' });
+    const tid = mmThreadId(who.id, to);
+    const blockedByThem = them && Array.isArray(them.blocked) && them.blocked.includes(who.id);
+    const blockedByMe = Array.isArray(me.blocked) && me.blocked.includes(to);
+    if (who.review) { const rv = await mm15Review().catch(() => null); if (!rv || !rv.contacts.some(e => mmIdOf(who.summit, e) === to)) return respond(403, { error: 'CANT_MESSAGE', message: 'You can’t message this person.' }); }
+    const feedNow = await mmFeed(proj), sNow = !feedNow.error && feedNow.summits[who.summit];
+    const known = them ? !them.deleted : !!(sNow && sNow.ids.has(to));   /* relay request 15: hidden is checked below (an existing conversation can go on) */
+    if (!known || blockedByThem || blockedByMe) return respond(403, { error: 'CANT_MESSAGE', message: 'You can’t message this person.' });
+    let reply = null;
+    const w = await updateRepoJson(proj.repo, branch, mmMsgPath(who.summit), d => {
+      d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+      const t = d.docs[tid];
+      if (!t && them && them.hidden === true) { reply = respond(403, { error: 'CANT_MESSAGE', message: 'You can’t message this person.' }); throw new Error('stop'); }
+      const th = d.docs[tid] = t && typeof t === 'object' ? t : { p: [who.id, to].sort(), m: [] };
+      th.m = Array.isArray(th.m) ? th.m : [];
+      th.m.push({ f: who.id, t: text, at: now });
+      if (th.m.length > 500) th.m = th.m.slice(-500);
+      th.at = now; return d;
+    }, 'MyMISMO message').catch(() => (reply ? { refused: true } : { error: 'THROWN' }));
+    if (reply) return reply;
+    if (!w || w.error) return respond(502, { error: 'NOT_SENT', message: 'Your message couldn’t be sent just now. Please try again.' });
+    return respond(200, { ok: true, thread: tid });
+  }
+  return respond(404, { error: 'NOT_FOUND' });
+}
+async function mmReady(proj) {
+  const feed = await mmFeed(proj), now = Date.now();
+  const summits = feed.error ? [] : Object.entries(feed.summits).filter(([, s]) => mmOpen(s, now)).map(([id, s]) => ({ id, name: s.name, first: s.first, last: s.last }));
+  return respond(200, { ok: true, summits });
+}
+
+/* =====================================================================================
+ * MYMISMO: ALERTS AND PRESENTATION SLIDES (relay request 14; Jonna Critchley, Nov 25, 2026)
+ * Builds on relay request 13 (the same mymismo entry in projects.json and the same private mymismo-data).
+ *
+ * ALERTS. People using MyMISMO can turn on alerts on their phone (Web Push; on iPhone once MyMISMO is on the Home
+ * Screen). MISMO staff write an alert in Summit HQ and only the people named in the project's alertSenders can send it.
+ *   GET  /mymismo/push/ready                          -> { ok, publicKey, summits: [ids] }   (no sign-in)
+ *   POST /mymismo/push/subscribe   { summit?, news?, sub: { endpoint, keys: { p256dh, auth } } }   -> { ok }   (no sign-in;
+ *                                                        a summit's alerts, MISMO news (request 16), or both; each keeps the other)
+ *   POST /mymismo/push/unsubscribe { endpoint, what? } -> { ok }   (no sign-in; what: 'summit' or 'news' turns off just
+ *                                                        that list (request 16); without it the phone is removed)
+ *   GET  /mymismo/push/alerts?summit=<id>             -> { alerts: [{ id, title, body, session, at }] }   (no sign-in; the
+ *                                                        same words everyone with alerts on already received)
+ *   POST /mymismo/push/send  { summit, title, body, session }   (STAFF sign-in, alertSenders only)
+ *                                                     -> { ok, id, sent, failed, removed }
+ * A subscription is an address the phone's own push service gives out; it names no person. Kept in
+ * push/subs.json { docs: { <sha-256 of endpoint, 16 hex>: { endpoint, keys, summit, at } } }; an address the push
+ * service says is gone (404/410) is removed when the next alert is sent. Alerts sent are kept in push/alerts.json.
+ * The push message is encrypted for each phone (RFC 8291, aes128gcm) and signed with the VAPID key pair in the
+ * function's environment: MYMISMO_VAPID_PUBLIC (uncompressed P-256 point, base64url) and MYMISMO_VAPID_PRIVATE
+ * (the private scalar d, base64url). No library is needed.
+ *
+ * SLIDES. Presentation slides for a session, uploaded by the MISMO team in Summit HQ, for signed-in attendees only.
+ *   GET  /mymismo/slides/have?summit=<id>             -> { sessions: { <session id>: <count> } }   (no sign-in: counts only)
+ *   GET  /mymismo/att/slides?session=<id>             -> { files: [{ n, name, type, size, parts }] }   (attendee token)
+ *   GET  /mymismo/att/slide?session=<id>&n=<i>&part=<k>   -> { name, type, part, parts, s }   (attendee token; s is part k
+ *                                                        of the file's data: URL, joined in order by the app)
+ * Summit HQ publishes the list (the project's slidesFeed, in its PRIVATE data repository):
+ *   { updated, summits: { <summit id>: { sessions: { <session id>: [{ name, type, size, file, parts }] } } } }
+ * where file is the data/ path of the stored file (Summit HQ's chunked format: { chunked: { ver, n } } with parts at
+ * <file>--<ver>-<i>.json each holding { s }). Only files listed there can be read, only by an attendee of that summit.
+ *
+ * SWITCHED OFF piece by piece in projects.json's mymismo entry: "push": true (plus alertSenders: [emails]) turns on
+ * alerts, and "slidesFeed": { repo, branch, path } turns on slides; until then those routes answer 404 NOT_FOUND.
+ * ===================================================================================== */
+const MM14_SUBS = 'push/subs.json', MM14_ALERTS = 'push/alerts.json';
+const MM14_PUSH_HOSTS = /^https:\/\/(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9.-]*\.push\.apple\.com|web\.push\.apple\.com|[a-z0-9.-]*\.notify\.windows\.com|[a-z0-9.-]*\.push\.services\.mozilla\.com)\//;
+const MM14_LIMITS = { sub: 600, send: 30, have: 600, slides: 600 };   /* sub: per address, and a hotel is one address */
+const mm14b64u = b => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const mm14unb64u = s => Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+const mm14key = endpoint => createHash('sha256').update('mymismo-push:' + endpoint).digest('hex').slice(0, 16);
+
+/* --- Web Push, by hand: RFC 8291 (message encryption) and RFC 8292 (VAPID) --- */
+function mm14vapid() {
+  const pub = process.env.MYMISMO_VAPID_PUBLIC || '', d = process.env.MYMISMO_VAPID_PRIVATE || '';
+  const p = mm14unb64u(pub);
+  if (p.length !== 65 || p[0] !== 4 || mm14unb64u(d).length !== 32) return null;
+  return { pub, key: createPrivateKey({ key: { kty: 'EC', crv: 'P-256', d, x: mm14b64u(p.subarray(1, 33)), y: mm14b64u(p.subarray(33)) }, format: 'jwk' }) };
+}
+function mm14jwt(audience, v, now) {
+  const head = mm14b64u(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
+  const body = mm14b64u(JSON.stringify({ aud: audience, exp: Math.floor(now / 1000) + 12 * 3600, sub: 'mailto:jcritchley@mismo.org' }));
+  const sig = cryptoSign('sha256', Buffer.from(head + '.' + body), { key: v.key, dsaEncoding: 'ieee-p1363' });
+  return head + '.' + body + '.' + mm14b64u(sig);
+}
+const mm14hmac = (key, data) => createHmac('sha256', key).update(data).digest();
+export function mm14encrypt(payload, p256dh, authSecret, salt = randomBytes(16), eph = null) {
+  const ua = mm14unb64u(p256dh), auth = mm14unb64u(authSecret);
+  const ecdh = eph || createECDH('prime256v1'); if (!eph) ecdh.generateKeys();
+  const asPub = ecdh.getPublicKey();
+  const shared = ecdh.computeSecret(ua);
+  const prkKey = mm14hmac(auth, shared);
+  const ikm = mm14hmac(prkKey, Buffer.concat([Buffer.from('WebPush: info\0'), ua, asPub, Buffer.from([1])]));
+  const prk = mm14hmac(salt, ikm);
+  const cek = mm14hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: aes128gcm\0'), Buffer.from([1])])).subarray(0, 16);
+  const nonce = mm14hmac(prk, Buffer.concat([Buffer.from('Content-Encoding: nonce\0'), Buffer.from([1])])).subarray(0, 12);
+  const c = createCipheriv('aes-128-gcm', cek, nonce);
+  const ct = Buffer.concat([c.update(Buffer.concat([Buffer.from(payload), Buffer.from([2])])), c.final(), c.getAuthTag()]);
+  const rs = Buffer.alloc(4); rs.writeUInt32BE(4096);
+  return Buffer.concat([salt, rs, Buffer.from([65]), asPub, ct]);
+}
+async function mm14push(sub, payload, v, now) {
+  const aud = new URL(sub.endpoint).origin;
+  const body = mm14encrypt(payload, sub.keys.p256dh, sub.keys.auth);
+  try {
+    const r = await fetch(sub.endpoint, { method: 'POST', body, headers: {
+      Authorization: `vapid t=${mm14jwt(aud, v, now)}, k=${v.pub}`, 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high' } });
+    return r.status;
+  } catch (e) { return 0; }
+}
+
+function mm14pushOn(raw) { return raw && raw.push === true && !!mm14vapid(); }
+async function mm14raw() { return (await projects())[MM_PROJECT] || null; }
+async function mm14ready(proj) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw)) return respond(404, { error: 'NOT_FOUND' });
+  const feed = await mmFeed(proj).catch(() => ({ error: true })), now = Date.now();
+  const summits = feed.error ? [] : Object.entries(feed.summits).filter(([, s]) => mmOpen(s, now)).map(([id]) => id);
+  return respond(200, { ok: true, publicKey: process.env.MYMISMO_VAPID_PUBLIC, summits, wgRemind: raw.wgRemind === true });
+}
+async function mm14subscribe(event, proj, headers, on) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw)) return respond(404, { error: 'NOT_FOUND' });
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now();
+  if (!mmAllowed('sub', mmIp(event), MM14_LIMITS.sub, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
+  const endpoint = mmStr(on ? b.sub && b.sub.endpoint : b.endpoint, 1000);
+  if (!MM14_PUSH_HOSTS.test(endpoint)) return respond(400, { error: 'INVALID', problems: ['That isn’t a push address this app can use.'] });
+  let entry = null;
+  if (on) {
+    const k = b.sub.keys || {}, summit = b.summit == null || b.summit === '' ? '' : mmStr(b.summit, 31);
+    const wg = Array.isArray(b.wg) ? [...new Set(b.wg.map(x => String(x)))] : null;   /* request 20: the workgroups this phone follows */
+    if (wg && (wg.length > 80 || wg.some(x => !MM20_KEY.test(x)))) return respond(400, { error: 'INVALID' });
+    if ((summit && !MM_SUMMIT.test(summit)) || (!summit && b.news !== true && !wg)) return respond(400, { error: 'INVALID' });   /* request 16: a summit, MISMO news, or both */
+    if (!/^[A-Za-z0-9_-]{80,100}$/.test(String(k.p256dh || '')) || !/^[A-Za-z0-9_-]{16,32}$/.test(String(k.auth || ''))) return respond(400, { error: 'INVALID' });
+    if (mm14unb64u(k.p256dh).length !== 65 || mm14unb64u(k.auth).length !== 16) return respond(400, { error: 'INVALID' });
+    entry = { endpoint, keys: { p256dh: k.p256dh, auth: k.auth }, summit, news: b.news === true, ...(wg ? { wg } : {}), at: now };
+  }
+  const what = !on && (b.what === 'summit' || b.what === 'news' || b.what === 'wg') ? b.what : '';   /* request 16: turn off one list, keep the other (request 20: or reminders) */
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', MM14_SUBS, d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    if (entry) {
+      if (Object.keys(d.docs).length >= 20_000 && !d.docs[mm14key(endpoint)]) throw new Error('full');
+      const had = d.docs[mm14key(endpoint)];
+      if (had && !entry.summit) entry.summit = had.summit || '';
+      if (had && had.news === true && b.news !== false) entry.news = true;
+      if (had && Array.isArray(had.wg) && !entry.wg) entry.wg = had.wg;   /* request 20: a summit or news switch keeps the reminders */
+      d.docs[mm14key(endpoint)] = entry;
+    } else if (what && d.docs[mm14key(endpoint)]) {
+      const e = d.docs[mm14key(endpoint)];
+      if (what === 'summit') e.summit = ''; else if (what === 'wg') delete e.wg; else e.news = false;
+      if (!e.summit && e.news !== true && !Array.isArray(e.wg)) delete d.docs[mm14key(endpoint)];
+    } else delete d.docs[mm14key(endpoint)];
+    return d;
+  }, on ? 'MyMISMO: alerts turned on on a phone' : 'MyMISMO: alerts turned off on a phone').catch(() => ({ error: 'THROWN' }));
+  if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'That couldn’t be saved just now. Please try again.' });
+  return respond(200, { ok: true });
+}
+async function mm14alerts(event, proj, headers) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw)) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] && headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  if (!mmAllowed('have', mmIp(event), MM14_LIMITS.have, Date.now())) return respond(429, { error: 'TOO_MANY' });
+  const summit = mmStr((event.queryStringParameters || {}).summit, 31); if (!MM_SUMMIT.test(summit)) return respond(400, { error: 'INVALID' });
+  const r = await readFile(proj.repo, proj.branch || 'main', MM14_ALERTS); if (r.status !== 200 && r.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+  const alerts = ((r.data && r.data.alerts) || []).filter(a => a && a.summit === summit).slice(-100).reverse()
+    .map(a => ({ id: a.id, title: mmStr(a.title, 80), body: mmStr(a.body, 300), session: mmStr(a.session, 60), msg: a.msg || null, at: a.at }));
+  return respond(200, { alerts });
+}
+async function mm14send(event, proj, headers) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw)) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  const senders = (Array.isArray(raw.alertSenders) ? raw.alertSenders : []).map(x => String(x).toLowerCase());
+  if (t.error || !t.sub || !senders.includes(String(t.sub).toLowerCase())) return respond(403, { error: 'NOT_ALLOWED', message: 'Only the people Jonna named can send MyMISMO alerts.' });
+  const dir = await loadAccess();
+  if (dir.error || !personByEmail(dir.people, t.sub) || tokenIsStale(t, personByEmail(dir.people, t.sub))) return respond(401, { error: 'SIGN_IN' });
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now();
+  if (!mmAllowed('send', t.sub, MM14_LIMITS.send, now)) return respond(429, { error: 'TOO_MANY', message: 'That’s a lot of alerts in an hour. Please wait.' });
+  const summit = mmStr(b.summit, 31), title = mmStr(b.title, 80), text = mmStr(b.body, 300), session = mmStr(b.session, 60);
+  if (!MM_SUMMIT.test(summit) || !title || !text) return respond(400, { error: 'INVALID', problems: ['An alert needs a summit, a title and a message.'] });
+  const mg = mm19msg(b.msg); if (mg.problems.length) return respond(400, { error: 'INVALID', problems: mg.problems });   /* request 19 */
+  const v = mm14vapid();
+  const subs = await readFile(proj.repo, proj.branch || 'main', MM14_SUBS); if (subs.status !== 200 && subs.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+  const list = Object.entries((subs.data && subs.data.docs) || {}).filter(([, s]) => s && s.summit === summit && MM14_PUSH_HOSTS.test(s.endpoint));
+  const id = 'A' + now.toString(36);
+  const payload = JSON.stringify({ id, kind: 'summit', title, body: text, url: '/mymismo/?page=home' + (session && !mg.msg ? '&open=' + encodeURIComponent(session) : '') + '&alert=' + id + (mg.msg ? '&msg=' + id : '') });
+  let sent = 0, failed = 0; const gone = [];
+  for (let i = 0; i < list.length; i += 50) {
+    const res = await Promise.all(list.slice(i, i + 50).map(([k, s]) => mm14push(s, payload, v, now).then(st => [k, st])));
+    for (const [k, st] of res) { if (st >= 200 && st < 300) sent++; else { failed++; if (st === 404 || st === 410) gone.push(k); } }
+  }
+  if (gone.length) await updateRepoJson(proj.repo, proj.branch || 'main', MM14_SUBS, d => { d.docs = d.docs || {}; gone.forEach(k => delete d.docs[k]); return d; }, 'MyMISMO: removed phones that turned alerts off').catch(() => null);
+  await updateRepoJson(proj.repo, proj.branch || 'main', MM14_ALERTS, d => {
+    d.alerts = Array.isArray(d.alerts) ? d.alerts : [];
+    d.alerts.push({ id, summit, title, body: text, session, ...(mg.msg ? { msg: mg.msg } : {}), at: now, by: String(t.sub).toLowerCase(), sent, failed });
+    if (d.alerts.length > 1000) d.alerts = d.alerts.slice(-1000);
+    return d;
+  }, 'MyMISMO alert sent').catch(() => null);
+  return respond(200, { ok: true, id, sent, failed, removed: gone.length });
+}
+
+/* --- relay request 19: messages (Jonna, Nov 28, 2026) ------------------------------------------------------------
+ * An alert (/push/send) or a MISMO news push (/push/news) may carry a message: the full, email-style page MyMISMO
+ * opens when the notification is tapped, and keeps in its Notifications list. MISMO Media writes it from blocks (never
+ * raw HTML), so it always looks like MISMO and can carry nothing harmful:
+ *   msg: { color?: 'navy'|'sky'|'orange'|'gold'|'green'|'magenta', image?: <https picture>, blocks: [
+ *     { t: 'h', text }                 a heading (120)
+ *     { t: 'p', text }                 a paragraph (3,000); **bold** and [words](https://...) links; blank line = new paragraph
+ *     { t: 'img', src, alt }           a picture (alt required, 200)
+ *     { t: 'btn', label, url }         a button to a web page (label 40; https only)
+ *     { t: 'go', label, page }         a button to a place in the app: dash, home, agenda, mine, people, explore, webinars,
+ *                                      news, matters, micdup, groups, certs, trivia, sponsors, map, survey-sessions, survey-experience
+ *     { t: 'list', items: [text] }     a bulleted list (12 items, 300 each)
+ *     { t: 'quote', text, by? }        a pull quote (600; by 80)
+ *     { t: 'hr' } ] }                  a divider
+ * Pictures come only from MISMO's own sites (resources.mismo.org, www.mismo.org, the website's Higher Logic picture
+ * store) or YouTube thumbnails. At most 40 blocks and 30,000 characters in all.
+ * News gains a third kind, 'update' (year-round news from the MISMO team: webinars, standards, membership), sent to the
+ * same opt-in list as MISMO Matters and Mic'd Up. */
+const MM19_IMG = /^https:\/\/(resources\.mismo\.org|www\.mismo\.org|higherlogicdownload\.s3\.amazonaws\.com|i\.ytimg\.com)\/[^\s"'<>()]*$/;
+const MM19_HTTPS = /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(\/[^\s"'<>]*)?$/i;
+const MM19_COLORS = ['navy', 'sky', 'orange', 'gold', 'green', 'magenta'];
+const MM19_PAGES = ['dash', 'home', 'agenda', 'mine', 'people', 'explore', 'webinars', 'news', 'matters', 'micdup', 'groups', 'certs', 'trivia', 'sponsors', 'map', 'survey-sessions', 'survey-experience'];
+export function mm19msg(m) {
+  if (m == null || m === '') return { msg: null, problems: [] };
+  const problems = [], out = { blocks: [] };
+  if (typeof m !== 'object' || Array.isArray(m) || !Array.isArray(m.blocks)) return { msg: null, problems: ['The message must have blocks.'] };
+  if (m.color != null && m.color !== '') { if (!MM19_COLORS.includes(m.color)) problems.push('Unknown message color.'); else out.color = m.color; }
+  if (m.image != null && m.image !== '') { const u = mmStr(m.image, 600); if (!MM19_IMG.test(u)) problems.push('The header picture must be on MISMO\'s own sites.'); else out.image = u; }
+  if (!m.blocks.length) problems.push('The message is empty.');
+  if (m.blocks.length > 40) problems.push('A message can have at most 40 blocks.');
+  m.blocks.slice(0, 40).forEach((b, i) => {
+    const n = 'Block ' + (i + 1) + ': ', t = b && typeof b === 'object' ? b.t : '';
+    const txt = (v, max) => { const x = typeof v === 'string' ? v.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim() : ''; return x.length > max ? null : x; };
+    if (t === 'h') { const x = txt(b.text, 120); if (!x) problems.push(n + 'a heading needs words (120 at most).'); else out.blocks.push({ t, text: x }); }
+    else if (t === 'p') {
+      const x = txt(b.text, 3000); if (!x) { problems.push(n + 'a paragraph needs words (3,000 at most).'); return; }
+      const bad = [...x.matchAll(/\]\(([^)\s]*)\)/g)].map(z => z[1]).filter(u => !MM19_HTTPS.test(u));
+      if (bad.length) problems.push(n + 'links must start with https://.'); else out.blocks.push({ t, text: x });
+    }
+    else if (t === 'img') { const src = mmStr(b.src, 600), alt = txt(b.alt, 200); if (!MM19_IMG.test(src)) problems.push(n + 'pictures must be on MISMO\'s own sites.'); else if (!alt) problems.push(n + 'a picture needs a description (200 at most).'); else out.blocks.push({ t, src, alt }); }
+    else if (t === 'btn') { const label = txt(b.label, 40), url = mmStr(b.url, 600); if (!label) problems.push(n + 'a button needs words (40 at most).'); else if (!MM19_HTTPS.test(url)) problems.push(n + 'a button\'s link must start with https://.'); else out.blocks.push({ t, label, url }); }
+    else if (t === 'go') { const label = txt(b.label, 40); if (!label) problems.push(n + 'a button needs words (40 at most).'); else if (!MM19_PAGES.includes(b.page)) problems.push(n + 'unknown place in the app.'); else out.blocks.push({ t, label, page: b.page }); }
+    else if (t === 'list') { const items = Array.isArray(b.items) ? b.items.map(v => txt(v, 300)) : []; if (!items.length || items.length > 12 || items.some(v => !v)) problems.push(n + 'a list needs 1 to 12 items (300 each).'); else out.blocks.push({ t, items }); }
+    else if (t === 'quote') { const x = txt(b.text, 600), by = b.by == null ? '' : txt(b.by, 80); if (!x || by === null) problems.push(n + 'a quote needs words (600 at most; who said it 80).'); else out.blocks.push(by ? { t, text: x, by } : { t, text: x }); }
+    else if (t === 'hr') out.blocks.push({ t });
+    else problems.push(n + 'unknown kind of block.');
+  });
+  if (JSON.stringify(out).length > 30000) problems.push('The message is too long (30,000 characters at most).');
+  return problems.length ? { msg: null, problems } : { msg: out, problems };
+}
+
+/* --- relay request 16: MISMO Matters and Mic'd Up notifications ---------------------------------------------------
+ * A separate, opt-in list from summit alerts: a phone turns on "MISMO Matters and Mic'd Up" in MyMISMO's Settings
+ * (POST /push/subscribe with news: true). MISMO Media's "Push to MyMISMO" button sends one notification for a new
+ * edition or episode, only when a person presses it (STAFF sign-in, alertSenders only):
+ *   POST /mymismo/push/news { kind: 'matters'|'micdup', ref, title, body, url?, video?, again? }
+ *        -> { ok, id, sent, failed, removed }, or 409 ALREADY_SENT { at } if that edition or episode was pushed before
+ *           (send again: again: true)
+ *   GET  /mymismo/push/news -> { items: [{ id, kind, ref, title, body, url, video, at }] }   (no sign-in; newest 20;
+ *        the app adds a pushed Mic'd Up episode to its list right away, before the website's 3-hourly job catches up)
+ * Kept in push/news.json { items: [...] } (last 200, with who sent it and how many got it). */
+const MM16_NEWS = 'push/news.json';
+const MM16_URL = /^https:\/\/(www\.mismo\.org|resources\.mismo\.org)\/[^\s"<>]*$/;
+const MM16_VIDEO = /^[A-Za-z0-9_-]{11}$/;
+async function mm16newsList(event, proj, headers) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw)) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] && headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  if (!mmAllowed('have', mmIp(event), MM14_LIMITS.have, Date.now())) return respond(429, { error: 'TOO_MANY' });
+  const r = await readFile(proj.repo, proj.branch || 'main', MM16_NEWS); if (r.status !== 200 && r.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+  const items = ((r.data && r.data.items) || []).slice(-20).reverse()
+    .map(a => ({ id: a.id, kind: a.kind, ref: a.ref, title: a.title, body: a.body, url: a.url || null, video: a.video || null, msg: a.msg || null, at: a.at }));
+  return respond(200, { items });
+}
+async function mm16news(event, proj, headers) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw)) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  const senders = (Array.isArray(raw.alertSenders) ? raw.alertSenders : []).map(x => String(x).toLowerCase());
+  if (t.error || !t.sub || !senders.includes(String(t.sub).toLowerCase())) return respond(403, { error: 'NOT_ALLOWED', message: 'Only the people Jonna named can push to MyMISMO.' });
+  const dir = await loadAccess();
+  if (dir.error || !personByEmail(dir.people, t.sub) || tokenIsStale(t, personByEmail(dir.people, t.sub))) return respond(401, { error: 'SIGN_IN' });
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now();
+  const kind = b.kind === 'matters' || b.kind === 'micdup' || b.kind === 'update' ? b.kind : '', ref = mmStr(b.ref, 80), title = mmStr(b.title, 80), text = mmStr(b.body, 300);
+  const url = b.url == null || b.url === '' ? null : mmStr(b.url, 400);
+  const problems = [];
+  if (!kind) problems.push('kind must be matters, micdup or update.');
+  const mg = mm19msg(b.msg); problems.push(...mg.problems);   /* request 19 */
+  if (!ref || !title || !text) problems.push('A push needs a ref, a title and a message.');
+  if (url && !MM16_URL.test(url)) problems.push('The link must be on www.mismo.org or resources.mismo.org.');
+  let video = null;
+  if (kind === 'micdup') {
+    const v = b.video || {};
+    if (!MM16_VIDEO.test(String(v.id || '')) || String(v.id) !== ref) problems.push('A Mic\'d Up push needs video.id (the YouTube id), the same as ref.');
+    else video = { id: String(v.id), title: mmStr(v.title, 200) || title, published: /^\d{4}-\d{2}-\d{2}/.test(String(v.published || '')) ? mmStr(v.published, 40) : new Date(now).toISOString(), duration: mmStr(v.duration, 20) };
+  }
+  if (problems.length) return respond(400, { error: 'INVALID', problems });
+  const prev = await readFile(proj.repo, proj.branch || 'main', MM16_NEWS); if (prev.status !== 200 && prev.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+  const done = ((prev.data && prev.data.items) || []).filter(a => a && a.kind === kind && a.ref === ref).pop();
+  if (done && b.again !== true) return respond(409, { error: 'ALREADY_SENT', at: done.at, message: 'This was already pushed to MyMISMO.' });
+  if (!mmAllowed('send', t.sub, MM14_LIMITS.send, now)) return respond(429, { error: 'TOO_MANY', message: 'That’s a lot of pushes in an hour. Please wait.' });
+  const v = mm14vapid();
+  const subs = await readFile(proj.repo, proj.branch || 'main', MM14_SUBS); if (subs.status !== 200 && subs.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+  const list = Object.entries((subs.data && subs.data.docs) || {}).filter(([, s]) => s && s.news === true && MM14_PUSH_HOSTS.test(s.endpoint));
+  const id = 'N' + now.toString(36);
+  const payload = JSON.stringify({ id, kind, title, body: text, url: '/mymismo/?page=dash&news=' + id + (mg.msg ? '&msg=' + id : '') });
+  let sent = 0, failed = 0; const gone = [];
+  for (let i = 0; i < list.length; i += 50) {
+    const res = await Promise.all(list.slice(i, i + 50).map(([k, s]) => mm14push(s, payload, v, now).then(st => [k, st])));
+    for (const [k, st] of res) { if (st >= 200 && st < 300) sent++; else { failed++; if (st === 404 || st === 410) gone.push(k); } }
+  }
+  if (gone.length) await updateRepoJson(proj.repo, proj.branch || 'main', MM14_SUBS, d => { d.docs = d.docs || {}; gone.forEach(k => delete d.docs[k]); return d; }, 'MyMISMO: removed phones that turned notifications off').catch(() => null);
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', MM16_NEWS, d => {
+    d.items = Array.isArray(d.items) ? d.items : [];
+    d.items.push({ id, kind, ref, title, body: text, url, video, ...(mg.msg ? { msg: mg.msg } : {}), at: now, by: String(t.sub).toLowerCase(), sent, failed });
+    if (d.items.length > 200) d.items = d.items.slice(-200);
+    return d;
+  }, kind === 'matters' ? 'MyMISMO: MISMO Matters pushed' : kind === 'update' ? 'MyMISMO: MISMO update pushed' : 'MyMISMO: Mic\'d Up episode pushed').catch(() => null);
+  if (!w || w.error) return respond(200, { ok: true, id, sent, failed, removed: gone.length, warning: 'Sent, but the record couldn’t be saved, so the app won’t list it.' });
+  return respond(200, { ok: true, id, sent, failed, removed: gone.length });
+}
+
+/* --- relay request 20: Workgroup Meeting Reminders (Jonna, Nov 28, 2026) ------------------------------------------
+ * A third opt-in on the same phone address: "Workgroup Meeting Reminders". The phone sends the workgroups it follows
+ * (POST /push/subscribe { wg: [group keys], sub }); every 5 minutes (EventBridge, input {"mymismoWgRemind": true}) the
+ * relay reads Meeting Trackers' public schedule (the project's wgSchedule, on resources.mismo.org) and, 15 minutes before
+ * a followed group's meeting, sends "<Group> starts in 15 minutes". A cancelled meeting, a group on hold or a phone that
+ * follows nothing gets nothing. Each meeting is sent once (push/wg-sent.json). Switched on with "wgRemind": true.
+ * The group key and the meeting rules are the same as the app's (wgRule, wgOn, wgTimes, gkey). */
+const MM20_KEY = /^wg[a-z0-9-]{1,90}$/, MM20_LEAD = 15, MM20_SENT = 'push/wg-sent.json';
+const MM20_SCHED = /^https:\/\/resources\.mismo\.org\/[^\s"<>]+\.json$/;
+const MM20_DOW = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const MM20_MON = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MM20_ORD = { '1st': 1, '2nd': 2, '3rd': 3, '4th': 4, '5th': 5, first: 1, second: 2, third: 3, fourth: 4, last: -1 };
+export function mm20key(name) {
+  const k = String(name || '').toLowerCase().replace(/&/g, ' and ').replace(/community of practice/g, 'cop').replace(/development work ?group/g, 'dwg');
+  return 'wg' + k.replace(/[^a-z0-9]+/g, ' ').trim().replace(/ /g, '-');
+}
+export function mm20rule(c) {
+  c = String(c || '');
+  if (/hold/i.test(c)) return { hold: true };
+  const one = /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),\s*(\d{4})/i.exec(c);
+  if (one) return { once: one[3] + '-' + String(MM20_MON.indexOf(one[1].slice(0, 3).toLowerCase()) + 1).padStart(2, '0') + '-' + String(+one[2]).padStart(2, '0') };
+  const dw = /(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)/i.exec(c); if (!dw) return {};
+  const dow = MM20_DOW.indexOf(dw[1].toLowerCase());
+  if (/every\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)/i.test(c)) return { dow, every: true };
+  const ords = (c.match(/\b(1st|2nd|3rd|4th|5th|first|second|third|fourth|last)\b/gi) || []).map(o => MM20_ORD[o.toLowerCase()]);
+  return ords.length ? { dow, nth: ords } : {};
+}
+export function mm20on(r, iso) {
+  if (r.once) return iso === r.once;
+  if (r.dow == null) return false;
+  const [y, m, d] = iso.split('-').map(Number), dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCDay() !== r.dow) return false; if (r.every) return true;
+  const n = Math.ceil(d / 7), dim = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return r.nth.some(k => k === n || (k === -1 && d + 7 > dim));
+}
+export function mm20times(t) {
+  const m = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*[–-]\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i.exec(t || ''); if (!m) return null;
+  const to = (h, mi, ap) => { h = +h % 12; if (/pm/i.test(ap)) h += 12; return h * 60 + (+mi || 0); };
+  const eap = m[6], sap = m[3] || (+m[1] === 12 ? 'pm' : (/pm/i.test(eap) && +m[4] === 12 && +m[1] < 12 ? 'am' : (+m[1] > +m[4] && +m[4] !== 12 ? 'am' : eap)));
+  return { a: to(m[1], m[2], sap), b: to(m[4], m[5], eap) };
+}
+export function mm20et(ms) {   /* Eastern date and minute of the day */
+  const o = {}; new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date(ms)).forEach(p => { o[p.type] = p.value; });
+  return { date: o.year + '-' + o.month + '-' + o.day, min: (+o.hour) * 60 + (+o.minute) };
+}
+/* the meetings starting within the next 15 minutes, from the schedule's groups */
+export function mm20due(groups, nowMs) {
+  const now = mm20et(nowMs), out = [];
+  for (const g of Array.isArray(groups) ? groups : []) {
+    if (!g || !g.name) continue;
+    const r = mm20rule(g.cadence), t = mm20times(g.time);
+    if (r.hold || !t || !mm20on(r, now.date) || (Array.isArray(g.cancelled) && g.cancelled.includes(now.date))) continue;
+    const left = t.a - now.min;
+    if (left > 0 && left <= MM20_LEAD) out.push({ key: mm20key(g.name), name: mmStr(g.name, 120), time: mmStr(g.time, 40), date: now.date, left });
+  }
+  return out;
+}
+async function mm20Remind(nowMs = Date.now()) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw) || raw.wgRemind !== true) return { ok: true, skipped: 'off' };
+  const proj = await projectConfig(MM_PROJECT).catch(() => null); if (!proj || !proj.repo) return { ok: false, error: 'NO_PROJECT' };
+  if (process.env.MYMISMO_BUCKET) { mm18Repo = proj.repo; MM_OWN_REPOS.add('/repos/' + proj.repo + '/'); }
+  const src = MM20_SCHED.test(String(raw.wgSchedule || '')) ? raw.wgSchedule : 'https://resources.mismo.org/meeting-trackers/schedule.json';
+  let sched; try { const r = await fetch(src, { headers: { 'Cache-Control': 'no-cache' } }); if (!r.ok) return { ok: false, error: 'NO_SCHEDULE' }; sched = await r.json(); } catch (e) { return { ok: false, error: 'NO_SCHEDULE' }; }
+  const due = mm20due(sched && sched.groups, nowMs); if (!due.length) return { ok: true, due: 0 };
+  const branch = proj.branch || 'main', sentFile = await readFile(proj.repo, branch, MM20_SENT);
+  const already = (sentFile.data && sentFile.data.sent) || {}, todo = due.filter(m => !already[m.key + ':' + m.date]);
+  if (!todo.length) return { ok: true, due: due.length, sent: 0 };
+  const subs = await readFile(proj.repo, branch, MM14_SUBS); if (subs.status !== 200 && subs.status !== 404) return { ok: false, error: 'UNAVAILABLE' };
+  const all = Object.entries((subs.data && subs.data.docs) || {}).filter(([, s]) => s && Array.isArray(s.wg) && s.wg.length && MM14_PUSH_HOSTS.test(s.endpoint));
+  const v = mm14vapid(); let sent = 0, failed = 0; const gone = [], done = {};
+  for (const m of todo) {
+    const list = all.filter(([, s]) => s.wg.includes(m.key));
+    const payload = JSON.stringify({ id: 'W' + m.key.slice(2, 40) + '-' + m.date, kind: 'workgroup', title: m.name + ' starts in ' + m.left + ' minute' + (m.left === 1 ? '' : 's'),
+      body: (m.time ? m.time.replace(/\s*ET$/i, '') + ' ET. ' : '') + 'Tap to see the group and join.', url: '/mymismo/?page=dash&wg=' + encodeURIComponent(m.key) });
+    for (let i = 0; i < list.length; i += 50) {
+      const res = await Promise.all(list.slice(i, i + 50).map(([k, s]) => mm14push(s, payload, v, nowMs).then(st => [k, st])));
+      for (const [k, st] of res) { if (st >= 200 && st < 300) sent++; else { failed++; if (st === 404 || st === 410) gone.push(k); } }
+    }
+    done[m.key + ':' + m.date] = nowMs;
+  }
+  if (gone.length) await updateRepoJson(proj.repo, branch, MM14_SUBS, d => { d.docs = d.docs || {}; gone.forEach(k => delete d.docs[k]); return d; }, 'MyMISMO: removed phones that turned notifications off').catch(() => null);
+  await updateRepoJson(proj.repo, branch, MM20_SENT, d => {
+    d.sent = d.sent && typeof d.sent === 'object' ? d.sent : {}; Object.assign(d.sent, done);
+    for (const [k, at] of Object.entries(d.sent)) if (nowMs - at > 3 * 864e5) delete d.sent[k];
+    return d;
+  }, 'MyMISMO: workgroup meeting reminders sent').catch(() => null);
+  return { ok: true, due: due.length, meetings: todo.length, sent, failed, removed: gone.length };
+}
+export const __mm20Remind = mm20Remind;
+
+/* --- relay request 21: the summit survey in MyMISMO (Jonna, Nov 28, 2026) -----------------------------------------
+ * Replaces the SurveyMonkey surveys. Two surveys a summit, the questions MISMO has asked since 2026 (MyMISMO shows them):
+ * 'sessions' (Tuesday's General Sessions, Top 3) and 'experience' (the summit overall, in person or virtual).
+ * Switched on with "survey": true on the mymismo project.
+ *   POST /mymismo/survey/answer { summit, survey, device, answers, drawing? }   (no sign-in) -> { ok }
+ *        device: a random id the phone keeps, so one phone has one answer per survey (sending again replaces it).
+ *        answers: { <question id>: text (2,000) | choice (120) | [up to 3 choices] | { <row>: 1-5 or 'NA' } }, 30 at most.
+ *        drawing: an email, only if the person ticked the $50 gift card drawing; kept apart from the answers.
+ *        Open from the summit's first day to 14 days after its last day.
+ *   GET  /mymismo/staff/survey?summit=<id>   (STAFF, alertSenders) -> { summit, sessions: { count, responses },
+ *        experience: { count, responses }, drawing: [emails] }   for MISMO Media's results.
+ * Answers name no one: no email, name or IP is kept with them. */
+const MM21_SURVEYS = ['sessions', 'experience'], MM21_DEVICE = /^[A-Za-z0-9_-]{16,40}$/, MM21_QID = /^[a-z][a-z0-9_]{0,30}$/;
+const mm21Path = (s, v) => `survey/${s}/${v}.json`, mm21Draw = s => `survey/${s}/drawing.json`;
+export function mm21clean(a) {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return { error: 'Answers must be a list of questions.' };
+  const out = {}, keys = Object.keys(a);
+  if (!keys.length || keys.length > 30) return { error: 'An answer needs 1 to 30 questions.' };
+  for (const k of keys) {
+    if (!MM21_QID.test(k)) return { error: 'Unknown question.' };
+    const v = a[k];
+    if (typeof v === 'string') { const x = mmStr(v, 2000); if (x) out[k] = x; }
+    else if (Array.isArray(v)) { if (v.length > 3 || v.some(x => typeof x !== 'string')) return { error: 'Pick up to 3.' }; const x = v.map(y => mmStr(y, 200)).filter(Boolean); if (x.length) out[k] = x; }
+    else if (v && typeof v === 'object') {
+      const rows = Object.keys(v); if (rows.length > 12) return { error: 'Too many ratings.' };
+      const r = {}; for (const row of rows) { const n = v[row]; if (!(n === 'NA' || (Number.isInteger(n) && n >= 1 && n <= 5))) return { error: 'Ratings are 1 to 5 or NA.' }; r[mmStr(row, 80)] = n; }
+      if (Object.keys(r).length) out[k] = r;
+    } else if (v != null) return { error: 'Unknown answer.' };
+  }
+  return Object.keys(out).length ? { answers: out } : { error: 'The survey is empty.' };
+}
+async function mm21Answer(event, proj, headers) {
+  const raw = (await projects())[MM_PROJECT]; if (!raw || raw.survey !== true) return respond(404, { error: 'NOT_FOUND' });
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now();
+  if (!mmAllowed('survey', mmIp(event), 120, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
+  const summit = mmStr(b.summit, 31), survey = MM21_SURVEYS.includes(b.survey) ? b.survey : '', device = String(b.device || '');
+  if (!MM_SUMMIT.test(summit) || !survey || !MM21_DEVICE.test(device)) return respond(400, { error: 'INVALID' });
+  const feed = await mmFeed(proj); if (feed.error) return respond(502, { error: 'UNAVAILABLE' });
+  const s = feed.summits[summit]; if (!s) return respond(404, { error: 'NO_SUMMIT' });
+  const first = Date.parse(s.first + 'T00:00:00Z'), last = Date.parse(s.last + 'T00:00:00Z');
+  if ((Number.isFinite(first) && now < first - 86_400_000) || (Number.isFinite(last) && now > last + 15 * 86_400_000)) return respond(409, { error: 'CLOSED', message: 'This survey is closed.' });
+  const c = mm21clean(b.answers); if (c.error) return respond(400, { error: 'INVALID', problems: [c.error] });
+  const draw = b.drawing == null || b.drawing === '' ? '' : mmStr(b.drawing, 254).toLowerCase();
+  if (draw && !mmEmailOk(draw)) return respond(400, { error: 'INVALID', problems: ['That email doesn’t look right.'] });
+  const key = createHash('sha256').update('mymismo-survey:' + summit + ':' + device).digest('hex').slice(0, 20), branch = proj.branch || 'main';
+  const w = await updateRepoJson(proj.repo, branch, mm21Path(summit, survey), d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    if (!d.docs[key] && Object.keys(d.docs).length >= 5000) throw new Error('full');
+    d.docs[key] = { answers: c.answers, at: now }; return d;
+  }, 'MyMISMO: a summit survey answer').catch(() => ({ error: 'THROWN' }));
+  if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'That couldn’t be sent just now. Please try again.' });
+  if (draw) await updateRepoJson(proj.repo, branch, mm21Draw(summit), d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {}; d.docs[key] = { email: draw, at: now }; return d;
+  }, 'MyMISMO: a gift card drawing entry').catch(() => null);
+  return respond(200, { ok: true });
+}
+async function mm21Results(event, proj, headers) {
+  const raw = (await projects().catch(() => ({})))[MM_PROJECT]; if (!raw || raw.survey !== true) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  const staff = (Array.isArray(raw.alertSenders) ? raw.alertSenders : []).map(x => String(x).toLowerCase());
+  if (t.error || !t.sub || t.kind || !staff.includes(String(t.sub).toLowerCase())) return respond(403, { error: 'NOT_ALLOWED' });
+  const dir = await loadAccess();
+  if (dir.error || !personByEmail(dir.people, t.sub) || tokenIsStale(t, personByEmail(dir.people, t.sub))) return respond(401, { error: 'SIGN_IN' });
+  const summit = mmStr((event.queryStringParameters || {}).summit, 31); if (!MM_SUMMIT.test(summit)) return respond(400, { error: 'INVALID' });
+  const branch = proj.branch || 'main', out = { summit };
+  for (const v of MM21_SURVEYS) {
+    const r = await readFile(proj.repo, branch, mm21Path(summit, v)); if (r.status !== 200 && r.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+    const docs = Object.values((r.data && r.data.docs) || {}).sort((a, b) => a.at - b.at);
+    out[v] = { count: docs.length, responses: docs.map(d => ({ answers: d.answers, at: d.at })) };
+  }
+  const dr = await readFile(proj.repo, branch, mm21Draw(summit));
+  out.drawing = Object.values((dr.data && dr.data.docs) || {}).map(d => d.email).filter(Boolean);
+  return respond(200, out);
+}
+
+/* --- relay request 17: name tag scanning and Summit Photos (Jonna, Nov 27, 2026) ------------------------------------
+ * Switched on in the mymismo entry of projects.json: scan: true for /scan/*, photos: true for /photos/*. Both need the
+ * attendee list (attendeeFeed) carrying each person's registration numbers (reg, CN-055).
+ *
+ * Who can scan (a MISMO Resources sign-in, MyMISMO given in People & Access, at admin or staff level, and not an
+ * @mba.org address: MBA colleagues are members in MyMISMO and check people in only through a helper link):
+ *   staff        also Summit HQ (or a platform administrator): check-in, Who I Met, Log a Touchpoint
+ *   facilitator  also Meeting Trackers: check-in, Who I Met
+ * No email address ever leaves here: a lookup gives name, title and company only.
+ *
+ *   GET  /mymismo/scan/me                                   -> { role, name }
+ *   POST /mymismo/scan/lookup   { summit, regs: [..50] }     -> { people: { <reg>: { name, title, company } } }
+ *   POST /mymismo/scan/checkins { summit, items: [..200] }   -> { ok, saved, have }
+ *        item { id (made on the phone, so a retry after the Wi-Fi drops isn't counted twice), ses, reg | name, title,
+ *               company, manual, at }
+ *   GET  /mymismo/scan/checkins?summit=<id>[&since=<ms>]     -> { items: [{ id, ses, reg, name, company, at }], now }
+ *        everyone's, for Attendance Now; Meeting Trackers reads the files in scan/<summit>/checkins/ in place of TrackPod's
+ *        exports. Each scanner (or helper) has its own file there, so thirty scanners at thirty doors never write over
+ *        each other (load test, Nov 27, 2026: with one shared file, 11 of 15 simultaneous scanners had to retry).
+ *   POST /mymismo/scan/notes    { summit, items: [..100] }   -> { ok, saved }
+ *        item { id, kind: 'met' | 'touch' (staff only), reg, name, title, company, rate, note, email, at, deleted }
+ *   GET  /mymismo/scan/notes?summit=<id>                     -> { items } (only your own)
+ *        touchpoints are also kept together in scan/<summit>/touchpoints.json for Member 360 (a Change Notice follows)
+ *   POST /mymismo/scan/touchpic { summit, id, data (JPEG data: URL, 700 KB) | remove: true }  -> { ok }
+ *        staff only, for a touchpoint of their own that has already been sent (409 NOT_YET until then): the picture
+ *        taken with the person goes with the touchpoint to Member 360 (Jonna, Nov 28, 2026). Kept in
+ *        scan/<summit>/touchpics/<id>.json; the touchpoint gets pic: true. Removing it, or deleting the touchpoint, blanks it.
+ * For Member 360 (anyone with Member 360 at Staff or Admin, read only; Jonna, Nov 28, 2026):
+ *   GET  /mymismo/scan/touchpoints[?summit=<id>]           -> { items: [{ id, summit, reg, name, title, company, rate,
+ *        note, email, at, by, byName, saved, pic }], summits }   every summit MyMISMO knows, or one
+ *   GET  /mymismo/scan/touchpic?summit=<id>&id=<touchpoint>  -> { s } (the picture as a JPEG data: URL)
+ *
+ * Summit Photos:
+ *   POST /mymismo/photos        { summit, data (JPEG data: URL, 2 MB), caption, challenge, tags, consent }
+ *        a signed-in attendee (consent must be true) or anyone with a MISMO Resources sign-in and MyMISMO  -> { ok, id }
+ *   For the people in mediaReviewers (staff sign-in):
+ *   GET  /mymismo/photos/list?summit=<id>                    -> { items: [...] } (no picture data), newest first
+ *   GET  /mymismo/photos/one?summit=<id>&id=<photo>          -> { s }
+ *   POST /mymismo/photos/review { summit, id, status: 'new' | 'picked' | 'passed', note }  -> { ok }
+ *   POST /mymismo/photos/send   { summit }                    -> { ok, batch, count }
+ *        only when the reviewer presses Send: each picked photo goes to MISMO Media's mediaInbox {repo, branch, dir} as
+ *        <dir>/<summit>/<batch>/<id>.jpg, with <dir>/<summit>/<batch>.json listing them (CN-057). Nothing is posted. */
+const MM17_LIMITS = { lookup: 600, checkins: 600, notes: 300, read: 900, photo: 30, review: 600, send: 20 };
+const MM17_ID = /^[A-Za-z0-9_-]{6,40}$/, MM17_SES = /^[A-Za-z0-9:_.@-]{1,60}$/, MM17_REG = /^\d{4,12}$/;
+const MM17_PHOTO_MAX = 2_200_000;
+async function mm17Raw() { return (await projects())[MM_PROJECT] || null; }
+const mm17Hash = e => createHash('sha256').update('mymismo-scan:' + String(e).toLowerCase()).digest('hex').slice(0, 20);
+/* a staff sign-in that may scan: role 'staff' or 'facilitator', or an error response */
+async function mm17Staff(headers) {
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  if (t.error || !t.sub || t.kind) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
+  const dir = await loadAccess(); if (dir.error) return { error: respond(502, { error: 'UNAVAILABLE' }) };
+  const person = personByEmail(dir.people, t.sub);
+  if (!person || isExpired(person) || tokenIsStale(t, person)) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
+  const acc = person.access || {}, admin = person.platformAdmin === true;
+  const can = k => admin || ['admin', 'staff'].includes(normaliseRole(acc[k]));
+  /* Jonna, Nov 28, 2026: only MISMO staff and facilitators scan; MBA colleagues (an @mba.org sign-in) are treated as members
+     in MyMISMO (Who I Met stays on their phone), and can still check people in through a helper link */
+  if (!can(MM_PROJECT) || /@mba\.org$/i.test(String(t.sub).trim())) return { error: respond(403, { error: 'NOT_ALLOWED', message: 'Scanning is for MISMO staff and facilitators.' }) };
+  const role = admin || can('summit-hq') ? 'staff' : can('meeting-trackers') ? 'facilitator' : '';
+  return { email: String(t.sub).toLowerCase(), name: mmStr(person.name || t.sub, 120), role };
+}
+function mm17Summit(v) { const s = mmStr(v, 31); return MM_SUMMIT.test(s) ? s : ''; }
+function mm17Person(feed, summit, reg) {
+  const s = feed.summits && feed.summits[summit]; const p = s && s.byReg && s.byReg.get(reg);
+  return p ? { name: `${p.first} ${p.last}`.trim(), title: p.title, company: p.company } : null;
+}
+/* Attendees' Who I Met (Jonna, Nov 27, 2026): a signed-in attendee scans someone's name tag to remember them. The relay
+ * gives the name, title and company on that person's tag, for this attendee's own summit only, a few at a time, and
+ * nothing for anyone who has hidden themselves from the directory. Never an email. What they save stays on their phone. */
+async function mm17AttLookup(event, proj, att) {
+  const pb = parseBody(event, MM_MAX_BYTES); if (pb.error) return pb.error;
+  const b = pb.body || {}, now = Date.now();
+  if (mmStr(b.summit, 31) !== att.summit) return respond(403, { error: 'NOT_ALLOWED' });
+  if (!mmAllowed('att-lookup', att.id, 300, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
+  const regs = (Array.isArray(b.regs) ? b.regs : []).map(x => mmStr(x, 12)).filter(x => MM17_REG.test(x)).slice(0, 5);
+  const feed = await mmFeed(proj); if (feed.error) return respond(502, { error: 'UNAVAILABLE' });
+  const s = feed.summits[att.summit]; if (!s) return respond(200, { people: {} });
+  const ppl = await mmReadPeople(proj, att.summit); if (ppl.error) return respond(502, { error: 'UNAVAILABLE' });
+  const idOf = new Map(); for (const [id, p] of s.ids) idOf.set(p, id);
+  const people = {};
+  for (const x of regs) {
+    const p = s.byReg && s.byReg.get(x); if (!p) continue;
+    const id = idOf.get(p.dir ? s.people.get(p.dir) : p), me = id && ppl.docs[id];
+    if (!id || (me && (me.hidden === true || me.deleted))) continue;   /* hidden from the directory: nothing */
+    people[x] = mm17Person(feed, att.summit, x);
+  }
+  return respond(200, { people });
+}
+async function mm17Route(method, subPath, event, proj, headers) {
+  const raw = await mm17Raw();
+  const photos = subPath === '/photos' || subPath.startsWith('/photos/');
+  if (!raw || (photos ? raw.photos !== true : raw.scan !== true)) return respond(404, { error: 'NOT_FOUND' });
+  const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
+  proj = mm;
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN', message: 'MyMISMO only works from MISMO’s own site.' });
+  if (!process.env.AUTH_SECRET) return respond(500, { error: 'NO_AUTH_SECRET' });
+  return photos ? mm17Photos(method, subPath, event, proj, headers, raw) : mm17Scan(method, subPath, event, proj, headers);
+}
+/* Helpers (Jonna, Nov 27, 2026): staff or a facilitator can let someone else check people in to one session for a few
+ * hours (a big workshop, or a chair who likes to scan): POST /scan/helper { summit, ses, name, hours (1-12) } gives a
+ * link token. With it, /scan/me, /scan/lookup and /scan/checkins work for that session only; nothing else. */
+const mm17HelperSecret = () => createHmac('sha256', process.env.AUTH_SECRET || '').update('mymismo-scan-helper-v1').digest('hex');
+function mm17Helper(headers) {
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  if (!auth.startsWith('Bearer ') || !process.env.AUTH_SECRET) return null;
+  const t = verifyToken(auth.slice(7).trim(), mm17HelperSecret());
+  if (t.error || t.kind !== 'mymismo-helper' || !MM_SUMMIT.test(String(t.s)) || !MM17_SES.test(String(t.ses))) return null;
+  return { role: 'helper', email: 'helper:' + mmStr(t.n, 60) + ' via ' + mmStr(t.by, 254), name: mmStr(t.n, 60), summit: t.s, ses: t.ses };
+}
+async function mm17Scan(method, subPath, event, proj, headers) {
+  const want = { '/scan/me': 'GET', '/scan/lookup': 'POST', '/scan/helper': 'POST', '/scan/checkins': method === 'GET' ? 'GET' : 'POST', '/scan/notes': method === 'GET' ? 'GET' : 'POST',
+    '/scan/touchpoints': 'GET', '/scan/touchpic': method === 'GET' ? 'GET' : 'POST' }[subPath];
+  if (!want) return respond(404, { error: 'NOT_FOUND' });
+  if (method !== want) return respond(405, { error: 'METHOD' });
+  /* Member 360 reads MyMISMO's touchpoints and their pictures with its own people's sign-in */
+  if (subPath === '/scan/touchpoints' || (subPath === '/scan/touchpic' && method === 'GET')) return mm17ForM360(subPath, event, proj, headers);
+  const helper = mm17Helper(headers);
+  if (subPath === '/scan/lookup' && !helper) { const att = mmWho(headers); if (!att.error) return mm17AttLookup(event, proj, att); }   /* attendees' Who I Met */
+  const who = helper || await mm17Staff(headers); if (who.error) return who.error;
+  if (!who.role) return respond(403, { error: 'NOT_ALLOWED', message: 'Scanning is for MISMO staff and facilitators.' });
+  if (helper && !['/scan/me', '/scan/lookup', '/scan/checkins'].includes(subPath)) return respond(403, { error: 'NOT_ALLOWED' });
+  if (helper && method === 'GET' && subPath !== '/scan/me') return respond(403, { error: 'NOT_ALLOWED' });
+  const now = Date.now(), branch = proj.branch || 'main', q = event.queryStringParameters || {};
+  if (subPath === '/scan/me') return respond(200, { role: who.role, name: who.name, ...(helper ? { summit: helper.summit, ses: helper.ses } : {}) });
+  if (method === 'GET') {
+    if (!mmAllowed('scanread', who.email, MM17_LIMITS.read, now)) return respond(429, { error: 'TOO_MANY' });
+    const summit = mm17Summit(q.summit); if (!summit) return respond(400, { error: 'INVALID' });
+    if (subPath === '/scan/checkins') {
+      const ls = await mm18ListDir(proj.repo, branch, `scan/${summit}/checkins`);
+      if (!ls) return respond(502, { error: 'UNAVAILABLE' });
+      /* one listing call, then only the scanners' files that changed since last time (the listing gives each file's
+       * version), read side by side: dozens of people watching Attendance Now cost about one GitHub read each */
+      const docs = {}, files = ls.filter(f => f && /^[a-f0-9]{20}\.json$/.test(f.name || ''));
+      await Promise.all(files.map(async f => {
+        const key = proj.repo + ':' + summit + ':' + f.name, hit = MM17_CI.get(key);
+        if (hit && f.sha && hit.sha === f.sha) return;
+        const r = await readFile(proj.repo, branch, `scan/${summit}/checkins/${f.name}`); if (r.status !== 200) return;
+        MM17_CI.set(key, { sha: f.sha || r.sha, docs: (r.data && r.data.docs) || {} });
+      }));
+      for (const f of files) { const hit = MM17_CI.get(proj.repo + ':' + summit + ':' + f.name); if (hit) Object.assign(docs, hit.docs); }
+      const since = Number(q.since) || 0, feed = await mmFeed(proj);
+      const items = Object.entries(docs).filter(([, c]) => c && (c.saved || 0) > since).map(([id, c]) => {
+        const p = c.reg && !feed.error ? mm17Person(feed, summit, c.reg) : null;
+        return { id, ses: c.ses, reg: c.reg || '', name: (p && p.name) || c.name || '', company: (p && p.company) || c.company || '', manual: c.manual === true, at: c.at };
+      });
+      return respond(200, { items, now });
+    }
+    const r = await readFile(proj.repo, branch, `scan/${summit}/notes/${mm17Hash(who.email)}.json`); if (r.status !== 200 && r.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+    return respond(200, { items: Object.entries((r.data && r.data.docs) || {}).map(([id, n]) => ({ id, ...n })) });
+  }
+  if (subPath === '/scan/touchpic') return mm17TouchPic(event, proj, who, now);
+  if (String(event.body || '').length > 64_000) return respond(413, { error: 'TOO_LARGE' });   /* a batch of check-ins is bigger than MyMISMO's usual 16 KB */
+  const parsed = parseBody(event, 64_000); if (parsed.error) return parsed.error;
+  const b = parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body) ? parsed.body : {}, summit = mm17Summit(b.summit); if (!summit) return respond(400, { error: 'INVALID', problems: ['Which summit?'] });
+  if (helper && summit !== helper.summit) return respond(403, { error: 'NOT_ALLOWED' });
+  if (subPath === '/scan/helper') {
+    const ses = mmStr(b.ses, 60), name = mmStr(b.name, 60), hours = Math.max(1, Math.min(12, Math.round(Number(b.hours) || 4)));
+    if (!MM17_SES.test(ses) || !name) return respond(400, { error: 'INVALID', problems: ['A helper needs a name and a session.'] });
+    if (!mmAllowed('helper', who.email, 30, now)) return respond(429, { error: 'TOO_MANY' });
+    const exp = Math.floor(now / 1000) + hours * 3600;
+    return respond(200, { token: signToken({ kind: 'mymismo-helper', s: summit, ses, n: name, by: who.email, iat: Math.floor(now / 1000), exp }, mm17HelperSecret()), exp });
+  }
+  if (subPath === '/scan/lookup') {
+    if (!mmAllowed('lookup', who.email, MM17_LIMITS.lookup, now)) return respond(429, { error: 'TOO_MANY' });
+    const regs = (Array.isArray(b.regs) ? b.regs : []).map(x => mmStr(x, 12)).filter(x => MM17_REG.test(x)).slice(0, 50);
+    const feed = await mmFeed(proj); if (feed.error) return respond(502, { error: 'UNAVAILABLE' });
+    const people = {}; regs.forEach(x => { const p = mm17Person(feed, summit, x); if (p) people[x] = p; });
+    return respond(200, { people });
+  }
+  if (subPath === '/scan/checkins') {
+    if (!mmAllowed('checkins', who.email, MM17_LIMITS.checkins, now)) return respond(429, { error: 'TOO_MANY' });
+    const items = (Array.isArray(b.items) ? b.items : []).slice(0, 200).map(c => c && typeof c === 'object' ? {
+      id: mmStr(c.id, 40), ses: mmStr(c.ses, 60), reg: MM17_REG.test(mmStr(c.reg, 12)) ? mmStr(c.reg, 12) : '',
+      name: mmStr(c.name, 120), title: mmStr(c.title, 120), company: mmStr(c.company, 120), manual: c.manual === true,
+      at: Number.isFinite(Number(c.at)) ? Math.min(Number(c.at), now) : now } : null)
+      .filter(c => c && MM17_ID.test(c.id) && MM17_SES.test(c.ses) && (c.reg || c.name) && (!helper || c.ses === helper.ses));
+    if (!items.length) return respond(400, { error: 'INVALID', problems: ['Nothing to check in.'] });
+    let saved = 0, have = 0;
+    const w = await updateRepoJson(proj.repo, proj.branch || 'main', `scan/${summit}/checkins/${mm17Hash(who.email)}.json`, d => {
+      d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {}; saved = 0;
+      for (const c of items) { if (d.docs[c.id]) continue; const { id, ...rest } = c; d.docs[id] = { ...rest, by: who.email, saved: now }; saved++; }
+      have = Object.keys(d.docs).length; return d;
+    }, 'MyMISMO check-ins').catch(() => null);
+    if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'Kept on this phone; it’ll send when it can.' });
+    return respond(200, { ok: true, saved, have });
+  }
+  /* /scan/notes: Who I Met and Log a Touchpoint */
+  if (!mmAllowed('notes', who.email, MM17_LIMITS.notes, now)) return respond(429, { error: 'TOO_MANY' });
+  const items = (Array.isArray(b.items) ? b.items : []).slice(0, 100).map(n => n && typeof n === 'object' ? {
+    id: mmStr(n.id, 40), kind: n.kind === 'touch' ? 'touch' : n.kind === 'met' ? 'met' : '', reg: MM17_REG.test(mmStr(n.reg, 12)) ? mmStr(n.reg, 12) : '',
+    name: mmStr(n.name, 120), title: mmStr(n.title, 120), company: mmStr(n.company, 120), rate: ['Hot', 'Warm', 'Cold'].includes(n.rate) ? n.rate : '',
+    note: mmStr(n.note, 1000), email: mmEmailOk(mmStr(n.email, 254)) ? mmStr(n.email, 254) : '', at: Number.isFinite(Number(n.at)) ? Math.min(Number(n.at), now) : now, deleted: n.deleted === true } : null)
+    .filter(n => n && MM17_ID.test(n.id) && n.kind && (n.reg || n.name || n.deleted));
+  if (items.some(n => n.kind === 'touch') && who.role !== 'staff') return respond(403, { error: 'NOT_ALLOWED', message: 'Touchpoints are for MISMO staff.' });
+  if (!items.length) return respond(400, { error: 'INVALID', problems: ['Nothing to save.'] });
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', `scan/${summit}/notes/${mm17Hash(who.email)}.json`, d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {}; d.by = who.email;
+    for (const n of items) { const { id, deleted, ...rest } = n; if (deleted) delete d.docs[id]; else d.docs[id] = { ...rest, saved: now }; }
+    return d;
+  }, 'MyMISMO scans').catch(() => null);
+  if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'Kept on this phone; it’ll send when it can.' });
+  const touch = items.filter(n => n.kind === 'touch' || n.deleted), gone = [];
+  if (touch.length) {
+    const t = await updateRepoJson(proj.repo, proj.branch || 'main', `scan/${summit}/touchpoints.json`, d => {
+      d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+      for (const n of touch) { const { id, deleted, kind, ...rest } = n; const had = d.docs[id];
+        if (deleted || kind !== 'touch') { if (had && had.by === who.email) { if (had.pic) gone.push(id); delete d.docs[id]; } }
+        else d.docs[id] = { ...rest, by: who.email, byName: who.name, saved: now, ...(had && had.by === who.email && had.pic ? { pic: true } : {}) }; }
+      return d;
+    }, 'MyMISMO touchpoints').catch(() => null);
+    /* a deleted touchpoint's picture is blanked, not left behind */
+    for (const id of gone) await updateRepoJson(proj.repo, proj.branch || 'main', `scan/${summit}/touchpics/${id}.json`, () => ({ s: '', removed: now, by: who.email }), 'MyMISMO touchpoint picture removed').catch(() => null);
+    if (!t || t.error) return respond(200, { ok: true, saved: items.length, warning: 'Saved, but the touchpoint list for Member 360 couldn’t be updated. It will be next time.' });
+  }
+  return respond(200, { ok: true, saved: items.length });
+}
+/* GET /mymismo/staff/stats[?summit=]  (Jonna, Nov 27, 2026: everything about MyMISMO lives in MISMO Media, with its
+ * numbers on the Results page). Counts only: no names, emails or message text. The same people as Attendee Reports and
+ * MISMO Trivia (alertSenders). With no summit, every summit in the attendee list. Trivia's numbers come from
+ * /staff/trivia, which MISMO Media already reads for its MISMO Trivia tab.
+ *   -> { at, phones: { summitAlerts, newsAlerts }, summits: [{ summit, signedIn, conversations, messages, alertsSent,
+ *        alertsDelivered, checkins, sessions, scanners, met, touchpoints, photos: { submitted, picked, passed, sent },
+ *        reports: { total, open } }] } */
+async function mm17Stats(event, proj, headers) {
+  const raw = (await projects().catch(() => ({})))[MM_PROJECT]; if (!raw) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  const staff = (Array.isArray(raw.alertSenders) ? raw.alertSenders : []).map(x => String(x).toLowerCase());
+  if (t.error || !t.sub || t.kind || !staff.includes(String(t.sub).toLowerCase())) return respond(403, { error: 'NOT_ALLOWED' });
+  const dir = await loadAccess();
+  if (dir.error || !personByEmail(dir.people, t.sub) || tokenIsStale(t, personByEmail(dir.people, t.sub))) return respond(401, { error: 'SIGN_IN' });
+  const branch = proj.branch || 'main', q = mmStr((event.queryStringParameters || {}).summit, 31);
+  let ids = [q];
+  if (!q) { const feed = await mmFeed(proj); if (feed.error) return respond(502, { error: 'UNAVAILABLE' }); ids = Object.keys(feed.summits); }
+  else if (!MM_SUMMIT.test(q)) return respond(400, { error: 'INVALID' });
+  const docsOf = r => (r.status === 200 && r.data && r.data.docs && typeof r.data.docs === 'object' && !Array.isArray(r.data.docs)) ? r.data.docs : {};
+  const listDir = async path => ((await mm18ListDir(proj.repo, branch, path)) || []).filter(f => f && /^[a-f0-9]{20}\.json$/.test(f.name || '')).map(f => f.name);
+  const [subs, alerts] = await Promise.all([readFile(proj.repo, branch, MM14_SUBS), readFile(proj.repo, branch, MM14_ALERTS)]);
+  if ([subs, alerts].some(r => r.status !== 200 && r.status !== 404)) return respond(502, { error: 'UNAVAILABLE' });
+  const subList = Object.values(docsOf(subs)), sent = (alerts.status === 200 && alerts.data && Array.isArray(alerts.data.alerts)) ? alerts.data.alerts : [];
+  const out = [];
+  for (const summit of ids) {
+    const [ppl, msg, rep, ph, tp] = await Promise.all([mmPeoplePath(summit), mmMsgPath(summit), `att/${summit}/reports.json`, `photos/${summit}/index.json`, `scan/${summit}/touchpoints.json`].map(x => readFile(proj.repo, branch, x)));
+    if ([ppl, msg, rep, ph, tp].some(r => r.status !== 200 && r.status !== 404)) return respond(502, { error: 'UNAVAILABLE' });
+    const people = Object.values(docsOf(ppl)).filter(x => x && !x.deleted && !x.review);
+    const threads = Object.values(docsOf(msg)).filter(x => x && Array.isArray(x.m));
+    const reports = (rep.status === 200 && rep.data && Array.isArray(rep.data.reports)) ? rep.data.reports : [];
+    const photos = Object.values(docsOf(ph)), count = st => photos.filter(x => x && x.status === st).length;
+    const ci = {}; for (const f of await listDir(`scan/${summit}/checkins`)) { const r = await readFile(proj.repo, branch, `scan/${summit}/checkins/${f}`); Object.assign(ci, docsOf(r)); }
+    const cis = Object.values(ci);
+    let met = 0; for (const f of await listDir(`scan/${summit}/notes`)) { const r = await readFile(proj.repo, branch, `scan/${summit}/notes/${f}`); met += Object.values(docsOf(r)).filter(x => x && !x.deleted && x.kind === 'met').length; }
+    const mine = sent.filter(a => a && a.summit === summit);
+    out.push({ summit, signedIn: people.length, conversations: threads.length, messages: threads.reduce((n, x) => n + x.m.length, 0),
+      alertsSent: mine.length, alertsDelivered: mine.reduce((n, a) => n + (Number(a.sent) || 0), 0),
+      checkins: cis.length, sessions: new Set(cis.map(c => c && c.ses)).size, scanners: new Set(cis.map(c => c && c.by)).size,
+      met, touchpoints: Object.values(docsOf(tp)).filter(x => x && !x.deleted).length,
+      photos: { submitted: photos.length, picked: count('picked'), passed: count('passed'), sent: count('sent') },
+      reports: { total: reports.length, open: reports.filter(x => x && x.status === 'open').length } });
+  }
+  return respond(200, { at: Date.now(), phones: { summitAlerts: subList.filter(x => x && x.summit).length, newsAlerts: subList.filter(x => x && x.news === true).length }, summits: out });
+}
+/* A touchpoint's picture (Jonna, Nov 28, 2026): MyMISMO sends it after the touchpoint itself, so Member 360 shows it */
+const MM17_TOUCHPIC_MAX = 700_000;
+async function mm17TouchPic(event, proj, who, now) {
+  if (who.role !== 'staff') return respond(403, { error: 'NOT_ALLOWED', message: 'Touchpoints are for MISMO staff.' });
+  if (String(event.body || '').length > MM17_TOUCHPIC_MAX + 2000) return respond(413, { error: 'TOO_LARGE', message: 'That picture is too large.' });
+  const parsed = parseBody(event, MM17_TOUCHPIC_MAX + 2000); if (parsed.error) return parsed.error;
+  const b = parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body) ? parsed.body : {};
+  const summit = mm17Summit(b.summit), id = mmStr(b.id, 40), remove = b.remove === true, data = String(b.data || '');
+  if (!summit || !MM17_ID.test(id)) return respond(400, { error: 'INVALID', problems: ['Which touchpoint?'] });
+  if (!remove && !/^data:image\/jpeg;base64,[A-Za-z0-9+/=]{1000,700000}$/.test(data)) return respond(400, { error: 'INVALID', problems: ['That picture couldn’t be used.'] });
+  if (!mmAllowed('touchpic', who.email, 120, now)) return respond(429, { error: 'TOO_MANY' });
+  const branch = proj.branch || 'main', path = `scan/${summit}/touchpoints.json`;
+  const tp = await readFile(proj.repo, branch, path); if (tp.status !== 200 && tp.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+  const doc = tp.data && tp.data.docs && tp.data.docs[id];
+  if (!doc || doc.by !== who.email) return respond(409, { error: 'NOT_YET', message: 'The touchpoint goes first; the picture follows.' });
+  const p1 = await updateRepoJson(proj.repo, branch, `scan/${summit}/touchpics/${id}.json`, () => remove ? { s: '', removed: now, by: who.email } : { s: data, by: who.email, at: now }, remove ? 'MyMISMO touchpoint picture removed' : 'MyMISMO touchpoint picture').catch(() => null);
+  if (!p1 || p1.error) return respond(502, { error: 'NOT_SAVED', message: 'Kept on this phone; it’ll send when it can.' });
+  const p2 = await updateRepoJson(proj.repo, branch, path, d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    const t = d.docs[id]; if (t && t.by === who.email) { if (remove) delete t.pic; else t.pic = true; }
+    return d;
+  }, 'MyMISMO touchpoints').catch(() => null);
+  if (!p2 || p2.error) return respond(502, { error: 'NOT_SAVED', message: 'Kept on this phone; it’ll send when it can.' });
+  return respond(200, { ok: true });
+}
+/* Member 360's people (Staff or Admin on Member 360) read MyMISMO's touchpoints, never write them */
+async function mm17M360Who(headers) {
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  if (t.error || !t.sub || t.kind) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
+  const dir = await loadAccess(); if (dir.error) return { error: respond(502, { error: 'UNAVAILABLE' }) };
+  const person = personByEmail(dir.people, t.sub);
+  if (!person || isExpired(person) || tokenIsStale(t, person)) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
+  const ok = person.platformAdmin === true || ['admin', 'staff'].includes(normaliseRole((person.access || {})['member-360']));
+  if (!ok) return { error: respond(403, { error: 'NOT_ALLOWED', message: 'For Member 360’s people.' }) };
+  return { email: String(t.sub).toLowerCase() };
+}
+async function mm17ForM360(subPath, event, proj, headers) {
+  const who = await mm17M360Who(headers); if (who.error) return who.error;
+  const now = Date.now(), branch = proj.branch || 'main', q = event.queryStringParameters || {};
+  if (!mmAllowed('m360read', who.email, MM17_LIMITS.read, now)) return respond(429, { error: 'TOO_MANY' });
+  if (subPath === '/scan/touchpic') {
+    const summit = mm17Summit(q.summit), id = mmStr(q.id, 40);
+    if (!summit || !MM17_ID.test(id)) return respond(400, { error: 'INVALID' });
+    const r = await readFile(proj.repo, branch, `scan/${summit}/touchpics/${id}.json`);
+    if (r.status !== 200 || !r.data || !r.data.s) return respond(404, { error: 'NOT_FOUND' });
+    return respond(200, { s: String(r.data.s) });
+  }
+  let summits; const feed = await mmFeed(proj);
+  if (q.summit) { const one = mm17Summit(q.summit); if (!one) return respond(400, { error: 'INVALID' }); summits = [one]; }
+  else {
+    /* the summits in the attendee list, and any older one that still has a scan/ folder */
+    const ls = await mm18ListDir(proj.repo, branch, 'scan').catch(() => null);
+    if (feed.error && !ls) return respond(502, { error: 'UNAVAILABLE' });
+    summits = [...new Set(Object.keys((!feed.error && feed.summits) || {}).concat((ls || []).map(f => String((f && f.name) || '').replace(/\/$/, ''))))].filter(x => MM_SUMMIT.test(x));
+  }
+  const items = []; let failed = 0;
+  await Promise.all(summits.map(async s => {
+    const r = await readFile(proj.repo, branch, `scan/${s}/touchpoints.json`);
+    if (r.status === 404) return; if (r.status !== 200) { failed++; return; }
+    for (const [id, t] of Object.entries((r.data && r.data.docs) || {})) if (t && typeof t === 'object' && !t.deleted) {
+      /* what the phone left blank comes from the name tag's registration */
+      const tag = t.reg && !feed.error ? mm17Person(feed, s, t.reg) || {} : {};
+      items.push({ id, summit: s, reg: t.reg || '', name: t.name || tag.name || '', title: t.title || tag.title || '', company: t.company || tag.company || '', rate: t.rate || '', note: t.note || '',
+        email: t.email || '', at: t.at || 0, by: t.by || '', byName: t.byName || '', saved: t.saved || 0, pic: t.pic === true });
+    }
+  }));
+  if (failed && !items.length) return respond(502, { error: 'UNAVAILABLE' });
+  items.sort((a, b) => (b.at || 0) - (a.at || 0));
+  return respond(200, { items, summits, ...(failed ? { partial: true } : {}) });
+}
+async function mm17Photos(method, subPath, event, proj, headers, raw) {
+  const now = Date.now(), branch = proj.branch || 'main', q = event.queryStringParameters || {};
+  if (subPath === '/photos') {
+    if (method !== 'POST') return respond(405, { error: 'METHOD' });
+    if (String(event.body || '').length > MM17_PHOTO_MAX + 4000) return respond(413, { error: 'TOO_LARGE', message: 'That photo is too large.' });
+    /* who: a signed-in attendee, or anyone with a MISMO Resources sign-in and MyMISMO */
+    let by = null;
+    const auth = headers['authorization'] || headers['Authorization'] || '';
+    const at = auth.startsWith('Bearer ') ? verifyToken(auth.slice(7).trim(), mmSecret()) : { error: 'NO' };
+    if (!at.error && at.kind === 'mymismo-attendee') { const w = mmWho(headers); if (w.error) return w.error; by = { kind: 'attendee', who: w.id, name: mmStr(w.name, 120), summit: w.summit }; }
+    else { const s = await mm17Staff(headers); if (s.error) return s.error; by = { kind: 'staff', who: s.email, name: s.name }; }
+    const parsed = parseBody(event, MM17_PHOTO_MAX + 4000); if (parsed.error) return parsed.error;
+    const b = parsed.body && typeof parsed.body === 'object' ? parsed.body : {};
+    const summit = mm17Summit(b.summit), data = String(b.data || '');
+    const problems = [];
+    if (!summit || (by.summit && by.summit !== summit)) problems.push('Which summit?');
+    if (!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]{1000,2200000}$/.test(data)) problems.push('That photo couldn’t be used.');
+    if (by.kind === 'attendee' && b.consent !== true) problems.push('Please check the box saying MISMO may use the photo.');
+    if (problems.length) return respond(400, { error: 'INVALID', problems });
+    if (!mmAllowed('photo', by.who, MM17_LIMITS.photo, now)) return respond(429, { error: 'TOO_MANY', message: 'That’s a lot of photos in an hour. Please wait a little.' });
+    const id = 'P' + now.toString(36) + randomBytes(3).toString('hex');
+    const p1 = await updateRepoJson(proj.repo, branch, `photos/${summit}/${id}.json`, () => ({ s: data }), 'MyMISMO summit photo').catch(() => null);
+    if (!p1 || p1.error) return respond(502, { error: 'NOT_SAVED', message: 'Your photo couldn’t be sent just now. It’s still on your phone.' });
+    const tags = (Array.isArray(b.tags) ? b.tags : []).map(x => mmStr(x, 80)).filter(Boolean).slice(0, 12);
+    const p2 = await updateRepoJson(proj.repo, branch, `photos/${summit}/index.json`, d => {
+      d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+      d.docs[id] = { by: by.kind, who: by.who, name: by.name, caption: mmStr(b.caption, 120), challenge: mmStr(b.challenge, 80), tags, consent: by.kind === 'attendee' ? true : b.consent === true, at: now, status: 'new' };
+      return d;
+    }, 'MyMISMO summit photo').catch(() => null);
+    if (!p2 || p2.error) return respond(502, { error: 'NOT_SAVED', message: 'Your photo couldn’t be sent just now. It’s still on your phone.' });
+    return respond(200, { ok: true, id });
+  }
+  /* reviewers only */
+  const want = { '/photos/list': 'GET', '/photos/one': 'GET', '/photos/review': 'POST', '/photos/send': 'POST' }[subPath];
+  if (!want) return respond(404, { error: 'NOT_FOUND' });
+  if (method !== want) return respond(405, { error: 'METHOD' });
+  const s = await mm17Staff(headers); if (s.error) return s.error;
+  const reviewers = (Array.isArray(raw.mediaReviewers) ? raw.mediaReviewers : []).map(x => String(x).toLowerCase());
+  if (!reviewers.includes(s.email)) return respond(403, { error: 'NOT_ALLOWED', message: 'Only the people Jonna named can review summit photos.' });
+  if (!mmAllowed(method === 'GET' ? 'scanread' : 'review', s.email, method === 'GET' ? MM17_LIMITS.read : MM17_LIMITS.review, now)) return respond(429, { error: 'TOO_MANY' });
+  if (method === 'GET') {
+    const summit = mm17Summit(q.summit); if (!summit) return respond(400, { error: 'INVALID' });
+    if (subPath === '/photos/one') {
+      const id = mmStr(q.id, 40); if (!/^P[a-z0-9]{6,20}$/.test(id)) return respond(400, { error: 'INVALID' });
+      const r = await readFile(proj.repo, branch, `photos/${summit}/${id}.json`); if (r.status !== 200 || !r.data || !r.data.s) return respond(404, { error: 'NOT_FOUND' });
+      return respond(200, { s: String(r.data.s) });
+    }
+    const r = await readFile(proj.repo, branch, `photos/${summit}/index.json`); if (r.status !== 200 && r.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+    const items = Object.entries((r.data && r.data.docs) || {}).map(([id, p]) => ({ id, ...p, who: p.by === 'staff' ? p.who : undefined })).sort((a, c) => c.at - a.at);
+    return respond(200, { items });
+  }
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, summit = mm17Summit(b.summit); if (!summit) return respond(400, { error: 'INVALID' });
+  if (subPath === '/photos/review') {
+    const id = mmStr(b.id, 40), status = ['new', 'picked', 'passed'].includes(b.status) ? b.status : '';
+    if (!/^P[a-z0-9]{6,20}$/.test(id) || !status) return respond(400, { error: 'INVALID' });
+    let found = false;
+    const w = await updateRepoJson(proj.repo, branch, `photos/${summit}/index.json`, d => {
+      const p = d.docs && d.docs[id]; if (!p || p.status === 'sent') throw new Error('stop'); found = true;
+      p.status = status; p.note = mmStr(b.note, 500); p.reviewedBy = s.email; p.reviewedAt = now; return d;
+    }, 'MyMISMO summit photo reviewed').catch(() => null);
+    if (!found) return respond(404, { error: 'NOT_FOUND' });
+    if (!w || w.error) return respond(502, { error: 'NOT_SAVED' });
+    return respond(200, { ok: true });
+  }
+  /* /photos/send: the picks to MISMO Media, only when a reviewer presses Send */
+  if (!mmAllowed('send', s.email, MM17_LIMITS.send, now)) return respond(429, { error: 'TOO_MANY' });
+  const inbox = mm17Inbox(raw.mediaInbox); if (!inbox) return respond(503, { error: 'NOT_SET_UP', message: 'MISMO Media’s inbox isn’t set up yet.' });
+  MM_OWN_REPOS.add('/repos/' + inbox.repo + '/contents/' + String(inbox.dir).replace(/^\/+|\/+$/g, '') + '/');   /* the photos go to MISMO Media on MyMISMO's own GitHub budget */
+  const r = await readFile(proj.repo, branch, `photos/${summit}/index.json`); if (r.status !== 200 && r.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+  const picks = Object.entries((r.data && r.data.docs) || {}).filter(([, p]) => p && p.status === 'picked');
+  if (!picks.length) return respond(400, { error: 'NOTHING_PICKED', message: 'Pick some photos first.' });
+  const batch = new Date(now).toISOString().replace(/[-:]/g, '').slice(0, 15) + '-' + randomBytes(2).toString('hex'), sent = [];
+  for (const [id, p] of picks) {
+    const f = await readFile(proj.repo, branch, `photos/${summit}/${id}.json`); if (f.status !== 200 || !f.data || !f.data.s) continue;
+    const b64 = String(f.data.s).replace(/^data:image\/jpeg;base64,/, '');
+    const { status } = await github('PUT', `/repos/${inbox.repo}/contents/${inbox.dir}/${summit}/${batch}/${id}.jpg`, { message: 'Summit photo from MyMISMO', content: b64, branch: inbox.branch });
+    if (status !== 200 && status !== 201) return respond(502, { error: 'NOT_SENT', message: 'The photos couldn’t be sent to MISMO Media just now. Please try again.' });
+    sent.push({ id, file: `${batch}/${id}.jpg`, by: p.by, name: p.name, caption: p.caption || '', challenge: p.challenge || '', tags: p.tags || [], note: p.note || '', consent: p.consent === true, at: p.at });
+  }
+  if (!sent.length) return respond(502, { error: 'NOT_SENT' });
+  const idx = await updateRepoJson(inbox.repo, inbox.branch, `${inbox.dir}/${summit}/${batch}.json`, () => ({ summit, sentBy: s.email, sentByName: s.name, sentAt: new Date(now).toISOString(), photos: sent }), 'Summit photos from MyMISMO').catch(() => null);
+  if (!idx || idx.error) return respond(502, { error: 'NOT_SENT', message: 'The photos couldn’t be sent to MISMO Media just now. Please try again.' });
+  await updateRepoJson(proj.repo, branch, `photos/${summit}/index.json`, d => {
+    for (const x of sent) if (d.docs && d.docs[x.id]) { d.docs[x.id].status = 'sent'; d.docs[x.id].batch = batch; d.docs[x.id].sentAt = now; d.docs[x.id].sentBy = s.email; }
+    return d;
+  }, 'MyMISMO summit photos sent to MISMO Media').catch(() => null);
+  return respond(200, { ok: true, batch, count: sent.length });
+}
+/* where MISMO Media's incoming photos go: a repository of the same owner, a plain folder path */
+function mm17Inbox(f) {
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+  if (typeof f.repo !== 'string' || !/^[^/]+\/[^/]+$/.test(f.repo) || !sameOwner(f.repo, process.env.PROJECTS_REPO)) return null;
+  if (typeof f.dir !== 'string' || !/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(f.dir) || f.dir.includes('..')) return null;
+  return { repo: f.repo, branch: typeof f.branch === 'string' && /^[A-Za-z0-9._\/-]{1,60}$/.test(f.branch) ? f.branch : 'main', dir: f.dir };
+}
+
+/* --- slides --- */
+function mm14slidesFeed(raw) { return raw ? feedOf(raw.slidesFeed) : null; }
+const mm14slideCache = { at: 0, value: null };
+async function mm14slideList(raw) {
+  const f = mm14slidesFeed(raw); if (!f) return null;
+  const now = Date.now(); if (mm14slideCache.value && now - mm14slideCache.at < 60_000) return mm14slideCache.value;
+  const r = await readFile(f.repo, f.branch, f.path);
+  if (r.status !== 200 || !r.data) return mm14slideCache.value || { error: true };
+  mm14slideCache.at = now; mm14slideCache.value = { repo: f.repo, branch: f.branch, summits: r.data.summits || {} };
+  return mm14slideCache.value;
+}
+const mm14files = (list, summit, session) => {
+  const s = list.summits[summit]; const arr = s && s.sessions && Array.isArray(s.sessions[session]) ? s.sessions[session] : [];
+  return arr.filter(x => x && typeof x.file === 'string' && /^data\/[A-Za-z0-9._-]+\.json$/.test(x.file) && !x.file.includes('..'));
+};
+async function mm14have(event, proj, headers) {
+  const raw = await mm14raw(), list = await mm14slideList(raw); if (!list) return respond(404, { error: 'NOT_FOUND' });
+  if (list.error) return respond(502, { error: 'UNAVAILABLE' });
+  if (headers['origin'] && headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  if (!mmAllowed('have', mmIp(event), MM14_LIMITS.have, Date.now())) return respond(429, { error: 'TOO_MANY' });
+  const summit = mmStr((event.queryStringParameters || {}).summit, 31); if (!MM_SUMMIT.test(summit)) return respond(400, { error: 'INVALID' });
+  const out = {}, s = list.summits[summit];
+  if (s && s.sessions) for (const id of Object.keys(s.sessions)) { const n = mm14files(list, summit, id).length; if (n) out[mmStr(id, 60)] = n; }
+  return respond(200, { sessions: out });
+}
+async function mm14slides(event, proj, headers, subPath) {
+  const raw = await mm14raw(), list = await mm14slideList(raw); if (!list) return respond(404, { error: 'NOT_FOUND' });
+  if (list.error) return respond(502, { error: 'UNAVAILABLE' });
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const who = mmWho(headers); if (who.error) return who.error;
+  if (!mmAllowed('slides', who.id, MM14_LIMITS.slides, Date.now())) return respond(429, { error: 'TOO_MANY' });
+  const q = event.queryStringParameters || {}, session = mmStr(q.session, 60);
+  const files = mm14files(list, who.summit, session);
+  if (subPath === '/att/slides') return respond(200, { files: files.map((x, n) => ({ n, name: mmStr(x.name, 160), type: mmStr(x.type, 80), size: Number(x.size) || 0, parts: Number(x.parts) || 1 })) });
+  const n = Number(q.n), part = Number(q.part || 0), x = files[n];
+  if (!x || !Number.isInteger(part) || part < 0) return respond(404, { error: 'NOT_FOUND' });
+  const head = await readFile(list.repo, list.branch, x.file);
+  if (head.status !== 200 || !head.data) return respond(502, { error: 'UNAVAILABLE' });
+  const c = head.data.chunked;
+  if (!c) { if (part !== 0) return respond(404, { error: 'NOT_FOUND' }); return respond(200, { name: x.name, type: x.type, part: 0, parts: 1, s: String(head.data.s || head.data.src || '') }); }
+  if (!/^[A-Za-z0-9]{1,20}$/.test(String(c.ver)) || !(part < Number(c.n))) return respond(404, { error: 'NOT_FOUND' });
+  const p = await readFile(list.repo, list.branch, x.file.replace(/\.json$/, '') + '--' + c.ver + '-' + part + '.json');
+  if (p.status !== 200 || !p.data) return respond(502, { error: 'UNAVAILABLE' });
+  return respond(200, { name: mmStr(x.name, 160), type: mmStr(x.type, 80), part, parts: Number(c.n), s: String(p.data.s || '') });
+}
+export function __resetMyMismo14() { mm14slideCache.at = 0; mm14slideCache.value = null; }
+
+/* =====================================================================================
+ * MYMISMO TRIVIA: MONTHLY LEADERBOARD AND QUARTERLY CHAMPIONSHIP (relay request 15; Jonna Critchley, Nov 25, 2026)
+ * Builds on relay requests 13 and 14 (the same mymismo entry in projects.json and the same private mymismo-data).
+ *
+ * Rules Jonna decided (Nov 25, 2026):
+ *  - The leaderboard starts over on the 1st of every month (Eastern time). It ranks each player's single best round,
+ *    and only Hard rounds of Mixed questions count.
+ *  - Each quarter the three monthly champions play a Championship Board. If someone wins two months of the quarter,
+ *    the later month's next-highest player takes the spot.
+ *  - Finalists play on their own phone during a set window. Once they start, a set time runs on the server: one try,
+ *    no pausing, no restarting.
+ *  - Anyone can sign in to play with a six-digit code emailed to them (Jonna, Nov 25, 2026). The board shows the name
+ *    they give as first name and last initial.
+ *
+ * The answers never leave the relay until a question is answered: the bank (with answers) is in the PRIVATE
+ * mymismo-data, questions are handed out one at a time with the choices shuffled here, and every answer is timed here.
+ *
+ *   GET  /mymismo/trivia/ready                       -> { ok, month, quarter, secs, champ }          (no sign-in)
+ *   POST /mymismo/trivia/code    { email, startedAt, website }   -> { ok }   (emails a sign-in code; same answer always)
+ *   POST /mymismo/trivia/verify  { email, code, first, last }    -> { token, me: { id, name }, expiresAt }
+ *   POST /mymismo/trivia/round                       -> { round, count: 10, secs: 15 }              (player)
+ *   POST /mymismo/trivia/next    { round }           -> { n, cat, q, choices, secs }               (player)
+ *   POST /mymismo/trivia/answer  { round, n, choice } -> { right, answer, points, streak, total, done, best }   (player)
+ *   GET  /mymismo/trivia/board?month=YYYY-MM          -> { month, rows: [{ rank, name, score, right }], me? }
+ *   GET  /mymismo/trivia/champ                        -> { quarter, opens, closes, minutes, open, finalists, standings? }
+ *   POST /mymismo/trivia/champ/start                  -> { cats, values, deadline }                 (finalist, once)
+ *   POST /mymismo/trivia/champ/pick   { cell }        -> { cell, cat, value, q, choices, left }     (finalist)
+ *   POST /mymismo/trivia/champ/answer { cell, choice } -> { right, answer, points, total, left, done } (finalist)
+ *   POST /mymismo/trivia/delete                       -> { ok }   (player: removes their name, every score they ever
+ *                                                        posted and their question history; the app stores need this for
+ *                                                        any app that lets people make an account)
+ *
+ * Where things live (mymismo-data, outside its writable and readable folders):
+ *   trivia/questions.json      { questions: [{ id, cat, q, choices[4], answer, level, source, champ? }] }  (the approved set)
+ *   trivia/codes.json          { docs: { <player id>: { h, exp, tries } } }
+ *   trivia/players.json        { docs: { <player id>: { name, joined, at } } }   (no email is kept)
+ *   trivia/rounds.json         { docs: { <round>: { p, ids[], perm[], at[], right[], pts[], streak, total, started } } }
+ *   trivia/seen.json           { docs: { <player id>: [question ids, newest last, 400 at most] } }
+ *   trivia/board-YYYY-MM.json  { docs: { <player id>: { name, best, right, at, rounds } } }
+ *   trivia/champ-YYYY-Qn.json  { finalists: [{ p, name, month }], docs: { <player id>: { start, deadline, cells, open, total } } }
+ * A player id is the first 16 hex characters of sha-256("mymismo-player:<email>").
+ *
+ * Settings, in projects.json's mymismo entry: "trivia": true switches every route on (404 NOT_FOUND until then), and
+ * "triviaChamp": { "quarter": "2027-Q1", "opens": ISO time, "closes": ISO time, "minutes": 15 } sets the championship.
+ * Limits per running copy: codes 5 an hour from one address, 3 an hour to one email, 300 an hour in all; verify 20 an
+ * hour from one address (a code is spent after 5 wrong tries); rounds 30 an hour and answers 600 an hour per player;
+ * board and champ reads 600 an hour from one address. The only email sent is the sign-in code, to the person who
+ * asked for it (kind mymismo-trivia-code, through the same mail flow).
+ * ===================================================================================== */
+const MM15 = { plays: 'trivia/plays.json', codes: 'trivia/codes.json', players: 'trivia/players.json', bank: 'trivia/questions.json', seen: 'trivia/seen.json' };
+const MM15_LIMITS = { code: 600, codeEmail: 3, codeAll: 1500, verify: 1500, round: 30, answer: 600, read: 600, champ: 120 };   /* per address: see MM_LIMITS */
+/* Jonna, Nov 25-26, 2026: Hard is played on the Board; the monthly leaderboard and Head to Head are both the Board */
+const MM15_NET_MS = 1000, MM15_PLAY_SECS = 20, MM15_PLAY_STALE = 86_400_000;
+/* relay request 16 (Jonna, Nov 26, 2026): a 3-minute round clock on the Board, then the Final Square: the category,
+   a wager up to the player's total (up to 1,000 at zero or below), the answer, 30 seconds to type the question. */
+const MM16_ROUND_MS = 3 * 60_000 + 3_000, MM16_FINAL_SECS = 30, MM16_FINAL_MAX_LOW = 1000;
+const MM15_VALUES = [200, 400, 600, 800, 1000];
+const mm15Secret = () => createHmac('sha256', process.env.AUTH_SECRET || '').update('mymismo-player-token-v1').digest('hex');
+const mm15IdOf = email => createHash('sha256').update('mymismo-player:' + email).digest('hex').slice(0, 16);
+const mm15Hash = code => createHash('sha256').update('mymismo-trivia-code:' + String(code)).digest('hex');
+const mm15Board = m => `trivia/board-${m}.json`, mm15ChampPath = q => `trivia/champ-${q}.json`;
+const MM15_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/, MM15_QUARTER = /^\d{4}-Q[1-4]$/;
+/* the month and quarter, in Eastern time */
+function mm15Month(now) {
+  const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit' }).formatToParts(new Date(now));
+  return p.find(x => x.type === 'year').value + '-' + p.find(x => x.type === 'month').value;
+}
+const mm15QuarterOf = m => m.slice(0, 4) + '-Q' + Math.ceil(Number(m.slice(5)) / 3);
+const mm15MonthsOf = q => { const y = q.slice(0, 4), k = Number(q.slice(6)); return [1, 2, 3].map(i => y + '-' + String((k - 1) * 3 + i).padStart(2, '0')); };
+const mm15Show = (first, last) => (mmStr(first, 40) + (mmStr(last, 40) ? ' ' + mmStr(last, 40)[0].toUpperCase() + '.' : '')).trim();
+function mm15Shuffle(n) { const a = [...Array(n).keys()]; for (let i = n - 1; i > 0; i--) { const j = randomInt(0, i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+
+async function mm15Raw() { const raw = (await projects())[MM_PROJECT]; return raw && raw.trivia === true ? raw : null; }
+function mm15ChampCfg(raw) {
+  const c = raw && raw.triviaChamp; if (!c || typeof c !== 'object') return null;
+  const opens = Date.parse(c.opens), closes = Date.parse(c.closes), minutes = Number(c.minutes);
+  if (!MM15_QUARTER.test(String(c.quarter)) || !Number.isFinite(opens) || !(closes > opens) || !(minutes >= 1 && minutes <= 120)) return null;
+  return { quarter: c.quarter, opens, closes, minutes };
+}
+const mm15BankCache = { at: 0, value: null };
+async function mm15Bank(proj) {
+  const now = Date.now(); if (mm15BankCache.value && now - mm15BankCache.at < 300_000) return mm15BankCache.value;
+  const r = await readFile(proj.repo, proj.branch || 'main', MM15.bank);
+  if (r.status !== 200 || !r.data) return mm15BankCache.value || { error: true };
+  const qs = (Array.isArray(r.data.questions) ? r.data.questions : []).filter(q => q && typeof q.id === 'string' && typeof q.q === 'string' && typeof q.cat === 'string'
+    && Array.isArray(q.choices) && q.choices.length === 4 && Number.isInteger(q.answer) && q.answer >= 0 && q.answer < 4);
+  const finals = (Array.isArray(r.data.finals) ? r.data.finals : []).filter(f => f && typeof f.id === 'string' && typeof f.cat === 'string' && typeof f.clue === 'string'
+    && Array.isArray(f.answers) && f.answers.length && typeof f.response === 'string');
+  mm15BankCache.at = now; mm15BankCache.value = { qs, byId: new Map(qs.map(q => [q.id, q])), finals, finalById: new Map(finals.map(f => [f.id, f])) };
+  return mm15BankCache.value;
+}
+function mm15Who(headers) {
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  if (!auth.startsWith('Bearer ') || !process.env.AUTH_SECRET) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in to play.' }) };
+  const t = verifyToken(auth.slice(7).trim(), mm15Secret());
+  if (t.error || t.kind !== 'mymismo-player' || !MM_ID.test(String(t.sub))) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in to play.' }) };
+  return { id: t.sub, name: mmStr(t.n, 60), review: t.rv === 1 };
+}
+const mm15Docs = d => { d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {}; return d.docs; };
+const mm15Busy = () => respond(502, { error: 'UNAVAILABLE', message: 'Trivia is briefly unavailable. Please try again in a minute.' });
+
+/* --- sign-in: an emailed six-digit code, for anyone --- */
+async function mm15Code(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now(), started = Number(b.startedAt), fine = respond(200, { ok: true });
+  if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < MM_MIN_MS) return fine;
+  const email = mmStr(b.email, 254).toLowerCase();
+  if (!mmEmailOk(email)) return respond(400, { error: 'INVALID', problems: ['That email address doesn’t look right.'] });
+  if (!mmAllowed('t-code', mmIp(event), MM15_LIMITS.code, now) || !mmAllowed('t-codeAll', 'all', MM15_LIMITS.codeAll, now))
+    return respond(429, { error: 'TOO_MANY', message: 'Too many codes asked for from here. Please wait a few minutes.' });
+  if (!mmAllowed('t-codeEmail', email, MM15_LIMITS.codeEmail, now)) return fine;
+  if (await mm15Review(email).catch(() => null)) return fine;   /* the app reviewers' sign-in uses its fixed code */
+  const id = mm15IdOf(email), code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', mm18Shard(proj.repo, MM15.codes, id), d => {
+    const docs = mm15Docs(d);
+    for (const [k, v] of Object.entries(docs)) if (!v || !(v.exp > now - 86_400_000)) delete docs[k];
+    docs[id] = { h: mm15Hash(code), exp: now + MM_CODE_TTL_MS, tries: 0 };
+    return d;
+  }, 'MyMISMO Trivia sign-in code').catch(() => null);
+  if (!w || w.error) return mm15Busy();
+  const t = `Hello,\n\nYour MyMISMO Trivia sign-in code is ${code}. It works once, for 15 minutes.\n\nIf you didn’t ask for it, you can ignore this email.\n\nMISMO`;
+  await sendMail({ kind: 'mymismo-trivia-code', to: email, subject: `${code} is your MyMISMO Trivia sign-in code`, text: t, html: htmlOf(t) }).catch(e => console.warn('trivia code mail:', e && e.message));
+  return fine;
+}
+async function mm15Verify(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now();
+  if (!mmAllowed('t-verify', mmIp(event), MM15_LIMITS.verify, now)) return respond(429, { error: 'TOO_MANY', message: 'Too many tries from here. Please wait a few minutes.' });
+  const email = mmStr(b.email, 254).toLowerCase(), code = mmStr(b.code, 12).replace(/\s+/g, ''), name = mm15Show(b.first, b.last);
+  if (mm15Bad(name, await mm15Words().catch(() => []))) return respond(400, { error: 'NOT_ALLOWED_WORDS', problems: ['Please use your real name.'] });
+  const wrong = respond(401, { error: 'WRONG_CODE', message: 'That code isn’t right, or it has expired. Ask for a new one.' });
+  if (!mmEmailOk(email) || !/^\d{6}$/.test(code)) return wrong;
+  const id = mm15IdOf(email);
+  let good = false, refused = false;
+  const rv = await mm15Review(email).catch(() => null);
+  if (rv) { if (!mm15ReviewOk(rv, code)) return wrong; good = true; }
+  else {
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', mm18Shard(proj.repo, MM15.codes, id), d => {
+    const docs = mm15Docs(d), c = docs[id];
+    if (!c || !(c.exp > now) || c.tries >= MM_CODE_TRIES) { refused = true; throw new Error('stop'); }
+    if (hashesMatch(c.h, mm15Hash(code))) { good = true; delete docs[id]; } else c.tries = (c.tries || 0) + 1;
+    return d;
+  }, 'MyMISMO Trivia sign-in').catch(() => (refused ? { refused: true } : { error: 'THROWN' }));
+  if (refused) return wrong;
+  if (!w || w.error) return mm15Busy();
+  }
+  if (!good) return wrong;
+  const p = await updateRepoJson(proj.repo, proj.branch || 'main', MM15.players, d => {
+    const docs = mm15Docs(d), cur = docs[id];
+    docs[id] = { name: rv ? 'App Review' : (name || (cur && cur.name) || 'Player'), joined: (cur && cur.joined) || now, at: now, ...(rv ? { review: true } : {}) };
+    return d;
+  }, 'MyMISMO Trivia player signed in').catch(() => null);
+  if (!p || p.error) return mm15Busy();
+  const me = p.data.docs[id], exp = Math.floor((now + 180 * 86_400_000) / 1000);
+  const token = signToken({ kind: 'mymismo-player', sub: id, n: me.name, ...(rv ? { rv: 1 } : {}), iat: Math.floor(now / 1000), exp }, mm15Secret());
+  return respond(200, { token, me: { id, name: me.name }, expiresAt: new Date(exp * 1000).toISOString() });
+}
+
+/* --- the ranked Board (Jonna, Nov 25, 2026): the monthly leaderboard is each player's best Board ---------------------
+ * Six categories, five squares (200 to 1,000; 200 and 400 lean on Medium questions, 600 up on Hard). A right answer adds
+ * the square's value, a wrong one takes it away, and letting the 20-second clock run out costs nothing. One hidden square
+ * of 600 or more counts double. The board ends when every square is played or the player ends it; its score goes on
+ * the month's board (the month it was started) if it's their best. One board at a time per player, kept in
+ * trivia/plays.json; starting a new board scores an unfinished one first. The clock runs on the server. */
+function mm15PlayBoard(qs, seen, finals) {
+  const have = new Set(seen), pool = qs.filter(q => !q.champ), want = [[1, 2, 3], [2, 1, 3], [2, 3, 1], [3, 2, 1], [3, 2, 1]];   /* Jonna, Nov 27, 2026: 200 easy, up to 1,000 hard */
+  const cats = [...new Set(pool.map(q => q.cat))].filter(c => pool.filter(q => q.cat === c).length >= MM15_VALUES.length).slice(0, 6);
+  if (cats.length < 6) return null;
+  const used = new Set(), cells = {};
+  cats.forEach((c, i) => MM15_VALUES.forEach((v, j) => {
+    let q = null;
+    for (const fresh of [true, false]) { for (const w of want[j]) {
+      const fits = pool.filter(x => x.cat === c && Number(x.level || 2) === w && !used.has(x.id) && have.has(x.id) !== fresh);
+      if (fits.length) { q = fits[randomInt(0, fits.length)]; break; } } if (q) break; }
+    used.add(q.id); cells[i + '-' + j] = { id: q.id, perm: mm15Shuffle(4), value: v };
+  }));
+  const big = Object.keys(cells).filter(k => cells[k].value >= 600); cells[big[randomInt(0, big.length)]].dbl = true;
+  const fs = Array.isArray(finals) ? finals : [], fresh = fs.filter(f => !have.has(f.id));
+  const final = (fresh.length ? fresh : fs)[randomInt(0, Math.max(1, (fresh.length ? fresh : fs).length))];
+  return { cats, cells, ...(final ? { final: final.id } : {}) };
+}
+const mm15PlayLeft = (pl, now) => Math.max(0, MM15_PLAY_SECS * 1000 - (now - pl.openAt));
+function mm15PlayView(pl, now) {
+  const played = {}; for (const [k, x] of Object.entries(pl.picked)) played[k] = { right: x.right, points: x.points };
+  return { active: true, cats: pl.cats, values: MM15_VALUES, secs: MM15_PLAY_SECS, total: pl.total, right: pl.right, played, open: pl.open, left: pl.open ? mm15PlayLeft(pl, now) : 0, squares: Object.keys(pl.cells).length,
+    roundLeft: pl.roundEnds ? Math.max(0, pl.roundEnds - now) : null, phase: pl.phase || 'board', ...(pl.phase === 'final' ? { final: mm16FinalView(pl, now) } : {}) };
+}
+/* an open square whose clock ran out counts as no answer (0) */
+function mm16FinalMax(pl) { return pl.total > 0 ? pl.total : MM16_FINAL_MAX_LOW; }
+function mm16FinalView(pl, now) { return { cat: pl.finalCat || null, max: mm16FinalMax(pl), wager: pl.wager === undefined ? null : pl.wager, left: pl.finalAt ? Math.max(0, MM16_FINAL_SECS * 1000 - (now - pl.finalAt)) : null }; }
+/* the board part is over (every square, End Game or the round clock): on to the Final Square, if there's one to play */
+function mm16ToFinal(pl, bank) {
+  const f = pl.final && bank.finalById && bank.finalById.get(pl.final);
+  if (!f || !Object.keys(pl.picked).length) return false;
+  pl.phase = 'final'; pl.finalCat = f.cat; return true;
+}
+/* the typed question: "What is" and "the" optional, punctuation ignored, a small slip in a longer answer counts, numbers exact */
+function mm16Norm(t) {
+  return String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' and ').replace(/%/g, ' percent ')
+    .replace(/[^a-z0-9 ]+/g, ' ').replace(/^\s*(what|who|where|when|which)\s*(s|is|are|was|were)?\b/, ' ').replace(/\b(the|a|an)\b/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function mm16Lev(a, b) { const d = Array.from({ length: a.length + 1 }, (_, i) => [i]); for (let j = 0; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length]; }
+export function mm16FinalRight(typed, answers) {
+  const t = mm16Norm(typed); if (!t) return false;
+  return (answers || []).some(a0 => {
+    const a = mm16Norm(a0); if (!a) return false; if (t === a) return true;
+    if (/^\d/.test(a)) return (' ' + t + ' ').includes(' ' + a + ' ') && t.replace(/\D/g, '') === a.replace(/\D/g, '');
+    if (a.length >= 4 && (' ' + t + ' ').includes(' ' + a + ' ')) return true;
+    const slack = a.length >= 12 ? 2 : a.length >= 6 ? 1 : 0;
+    return slack > 0 && mm16Lev(t, a) <= slack;
+  });
+}
+function mm15PlayLapse(pl, now) { if (pl.open && now - pl.openAt > MM15_PLAY_SECS * 1000 + MM15_NET_MS) { pl.picked[pl.open] = { right: false, points: 0, late: true, at: now }; pl.open = null; pl.ms = (pl.ms || 0) + MM15_PLAY_SECS * 1000; } }
+/* a fresh play of a board; Head to Head games hand both players the same board */
+async function mm15PlayCreate(proj, key, board, now) {
+  let view = null;
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', mm18Shard(proj.repo, MM15.plays, String(key).split(':')[0]), d => {
+    const docs = mm15Docs(d); docs[key] = { start: now, cats: board.cats, cells: board.cells, picked: {}, open: null, openAt: 0, total: 0, right: 0, ms: 0, roundEnds: now + MM16_ROUND_MS, ...(board.final ? { final: board.final } : {}) };
+    view = mm15PlayView(docs[key], now); return d;
+  }, 'MyMISMO Trivia Head to Head board started').catch(() => null);
+  return w && !w.error ? view : null;
+}
+/* a finished (or ended, or replaced) board: on the month's leaderboard if it's the player's best, and its questions remembered */
+async function mm15PlayRecord(proj, who, pl, now) {
+  const ids = Object.keys(pl.picked).map(k => pl.cells[k] && pl.cells[k].id).filter(Boolean);
+  if (ids.length) await updateRepoJson(proj.repo, proj.branch || 'main', MM15.seen, d => {
+    const docs = mm15Docs(d), list = Array.isArray(docs[who.id]) ? docs[who.id].filter(x => !ids.includes(x)) : [];
+    docs[who.id] = [...list, ...ids].slice(-400); return d;
+  }, 'MyMISMO Trivia questions seen').catch(() => null);
+  if (who.review || !ids.length) return { saved: false };   /* the app reviewers never go on the board; an untouched board isn't a game */
+  const month = mm15Month(pl.start); let best = 0;
+  const bw = await updateRepoJson(proj.repo, proj.branch || 'main', mm15Board(month), d => {
+    const docs = mm15Docs(d), cur = docs[who.id] || { best: 0, right: 0, rounds: 0 };
+    cur.rounds = (cur.rounds || 0) + 1; cur.name = who.name || cur.name || 'Player';
+    if (pl.total > (cur.best || 0)) { cur.best = pl.total; cur.right = pl.right; cur.at = now; }
+    best = cur.best; docs[who.id] = cur; return d;
+  }, 'MyMISMO Trivia Board finished').catch(() => null);
+  await updateRepoJson(proj.repo, proj.branch || 'main', MM15.players, d => {   /* the months played, so deleting an account finds every board */
+    const p = mm15Docs(d)[who.id]; if (p) p.months = [...new Set([...(Array.isArray(p.months) ? p.months : []), month])].filter(m => MM15_MONTH.test(m)).slice(-120); return d;
+  }, 'MyMISMO Trivia month played').catch(() => null);
+  if (!bw || bw.error) return { saved: false, month };
+  return { saved: true, month, best, newBest: pl.total >= best && pl.total > 0 };
+}
+/* A Head to Head game is played the same way, with { game } on each call: that player's board for that game is kept
+   under "<player>:<game>", and when it's finished (or ended) its score goes to the game, never the leaderboard. */
+async function mm15Play(method, step, event, proj, headers, who) {
+  const now = Date.now(), branch = proj.branch || 'main';
+  const pb = method === 'GET' ? null : parseBody(event, MM_MAX_BYTES);
+  const game = mmStr(method === 'GET' ? (event.queryStringParameters || {}).game : (pb && !pb.error && pb.body && pb.body.game), 24);
+  if (game && !MM16_GAME.test(game)) return respond(400, { error: 'INVALID' });
+  if (game && step === 'start') return respond(400, { error: 'INVALID', message: 'A Head to Head board starts from the game.' });
+  const key = game ? who.id + ':' + game : who.id;
+  if (method === 'GET') {   /* pick up where you left off */
+    if (!mmAllowed('t-read', who.id, MM15_LIMITS.read, now)) return respond(429, { error: 'TOO_MANY' });
+    const r = await readFile(proj.repo, branch, mm18Shard(proj.repo, MM15.plays, who.id)); if (r.status !== 200 && r.status !== 404) return mm15Busy();
+    const pl = r.data && r.data.docs && r.data.docs[key];
+    if (!pl || now - pl.start > MM15_PLAY_STALE) return respond(200, { active: false });
+    const copy = JSON.parse(JSON.stringify(pl)); mm15PlayLapse(copy, now);
+    return respond(200, mm15PlayView(copy, now));
+  }
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  if (!mmAllowed(step === 'start' ? 't-round' : 't-answer', who.id, step === 'start' ? MM15_LIMITS.round : MM15_LIMITS.answer, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a bit.' });
+  const bank = await mm15Bank(proj); if (bank.error) return mm15Busy();
+  const b = pre.body, cell = mmStr(b.cell, 5), choice = b.choice === null || b.choice === undefined ? -1 : Number(b.choice);
+  if ((step === 'pick' || step === 'answer') && !/^[0-5]-[0-4]$/.test(cell)) return respond(400, { error: 'INVALID' });
+  const wager = Number(b.wager), typed = mmStr(b.text, 120);
+  if (step === 'wager' && (!Number.isFinite(wager) || wager < 0)) return respond(400, { error: 'INVALID', message: 'Pick a wager.' });
+  if (step === 'answer' && (!Number.isInteger(choice) || choice < -1 || choice > 3)) return respond(400, { error: 'INVALID' });
+  let board = null;
+  if (step === 'start') {
+    const picks = await readFile(proj.repo, branch, MM15.seen); if (picks.status !== 200 && picks.status !== 404) return mm15Busy();
+    board = mm15PlayBoard(bank.qs, (picks.data && picks.data.docs && picks.data.docs[who.id]) || [], bank.finals);
+    if (!board) return respond(503, { error: 'NOT_READY', message: 'The Board opens once there are enough questions in six categories.' });
+  }
+  let out = null, stop = null, finished = null;
+  const no = (status, error, message) => { stop = respond(status, { error, message }); throw new Error('stop'); };
+  const w = await updateRepoJson(proj.repo, branch, mm18Shard(proj.repo, MM15.plays, who.id), d => {
+    const docs = mm15Docs(d);
+    for (const [k, v] of Object.entries(docs)) if (!v || now - v.start > MM15_PLAY_STALE * 7) delete docs[k];   /* long-abandoned boards */
+    const pl = docs[key];
+    if (step === 'start') {
+      if (pl) { mm15PlayLapse(pl, now); finished = pl; }   /* an unfinished board is scored before the new one */
+      docs[who.id] = { start: now, cats: board.cats, cells: board.cells, picked: {}, open: null, openAt: 0, total: 0, right: 0, roundEnds: now + MM16_ROUND_MS, ...(board.final ? { final: board.final } : {}) };
+      out = mm15PlayView(docs[who.id], now); return d;
+    }
+    if (!pl) no(409, 'NOT_STARTED', 'Start a board first.');
+    if (!(step === 'answer' && pl.open === cell)) mm15PlayLapse(pl, now);   /* a late answer to the open square is scored below, as 0 */
+    /* the Final Square (relay request 16) */
+    if (pl.phase === 'final') {
+      const f = bank.finalById.get(pl.final);
+      if (step === 'skip' || step === 'end' || !f) { finished = pl; delete docs[key]; out = { done: true, total: pl.total, right: pl.right, finalSkipped: true }; return d; }
+      if (step === 'wager') {
+        if (pl.wager !== undefined) no(409, 'ALREADY', 'Your wager is locked in.');
+        pl.wager = Math.min(Math.floor(wager), mm16FinalMax(pl)); pl.finalAt = now;
+        out = { final: true, cat: f.cat, clue: f.clue, wager: pl.wager, secs: MM16_FINAL_SECS }; return d;
+      }
+      if (step === 'say') {
+        if (pl.wager === undefined) no(409, 'NO_WAGER', 'Lock in a wager first.');
+        const late = now - pl.finalAt > MM16_FINAL_SECS * 1000 + MM15_NET_MS, right = !late && mm16FinalRight(typed, f.answers);
+        const points = right ? pl.wager : -pl.wager;   /* no answer, or too late, counts as wrong */
+        pl.total += points; pl.finalRight = right; finished = pl; delete docs[key];
+        out = { final: true, right, late, points, total: pl.total, response: mmStr(f.response, 200), done: true, source: mmStr(f.source, 300) }; return d;
+      }
+      no(409, 'FINAL', 'It’s the Final Square now.');
+    }
+    if (step === 'wager' || step === 'say' || step === 'skip') no(409, 'NOT_FINAL', 'The Final Square comes after the board.');
+    if (step === 'end') {
+      if (mm16ToFinal(pl, bank)) { out = { done: false, final: mm16FinalView(pl, now), total: pl.total }; return d; }
+      finished = pl; delete docs[key]; out = { done: true, total: pl.total, right: pl.right }; return d;
+    }
+    if (step === 'pick' && !pl.open && pl.roundEnds && now > pl.roundEnds) {   /* the round clock ran out: no new squares */
+      if (mm16ToFinal(pl, bank)) { out = { roundOver: true, done: false, final: mm16FinalView(pl, now), total: pl.total }; return d; }
+      finished = pl; delete docs[key]; out = { roundOver: true, done: true, total: pl.total, right: pl.right }; return d;
+    }
+    const x = pl.cells[cell]; if (!x) no(400, 'INVALID');
+    if (pl.picked[cell]) no(409, 'ALREADY', 'That square was already played.');
+    const q = bank.byId.get(x.id); if (!q) no(502, 'UNAVAILABLE');
+    const value = x.dbl ? x.value * 2 : x.value;
+    if (step === 'pick') {
+      if (pl.open && pl.open !== cell) no(409, 'OPEN', 'Answer the square you opened first.');
+      if (!pl.open) { pl.open = cell; pl.openAt = now; }   /* opening it again never restarts the clock */
+      out = { cell, cat: pl.cats[Number(cell[0])], value, double: !!x.dbl, q: q.q, choices: x.perm.map(i => q.choices[i]), secs: MM15_PLAY_SECS, left: mm15PlayLeft(pl, now) };
+      /* relay request 16 (Jonna, Nov 26, 2026): the Board shows the answer and players pick the question */
+      if (typeof q.clue === 'string' && Array.isArray(q.responses) && q.responses.length === q.choices.length) { out.clue = q.clue; out.responses = x.perm.map(i => String(q.responses[i])); }
+      return d;
+    }
+    if (pl.open !== cell) no(409, 'NOT_OPEN', 'Open that square first.');
+    const late = now - pl.openAt > MM15_PLAY_SECS * 1000 + MM15_NET_MS, right = !late && choice >= 0 && x.perm[choice] === q.answer;
+    const points = right ? value : (late || choice < 0 ? 0 : -value);
+    pl.picked[cell] = { right, points, at: now }; pl.open = null; pl.total += points; if (right) pl.right++;
+    pl.ms = (pl.ms || 0) + Math.min(now - pl.openAt, MM15_PLAY_SECS * 1000);   /* time spent answering: a Head to Head tie-break */
+    const done = Object.keys(pl.picked).length >= Object.keys(pl.cells).length;
+    out = { right, answer: x.perm.indexOf(q.answer), points, late, total: pl.total, done, source: mmStr(q.source, 300) };
+    const over = pl.roundEnds && now > pl.roundEnds;   /* the last square can be finished after the round clock runs out */
+    if ((done || over) && mm16ToFinal(pl, bank)) { out.done = false; out.roundOver = !!over; out.final = mm16FinalView(pl, now); return d; }
+    if (done || over) { out.done = true; out.roundOver = !!over; finished = pl; delete docs[key]; }
+    return d;
+  }, 'MyMISMO Trivia Board ' + step).catch(() => (stop ? { stop: true } : null));
+  if (stop) return stop;
+  if (!w || w.error) return mm15Busy();
+  if (finished && game) { const view = await mm16Record(proj, who, game, finished, now); out = { ...out, done: true, h2h: true, saved: !!view, game: view }; }
+  else if (finished) { const rec = await mm15PlayRecord(proj, who, finished, now); if (step !== 'start') out = { ...out, ...rec }; }
+  return respond(200, out);
+}
+function mm15Rank(docs) {
+  return Object.entries(docs || {}).filter(([, v]) => v && v.best > 0)
+    .sort((a, b) => b[1].best - a[1].best || (a[1].at || 0) - (b[1].at || 0))   /* a tie goes to whoever got there first */
+    .map(([p, v], i) => ({ p, rank: i + 1, name: mmStr(v.name, 60), score: v.best, right: v.right || 0 }));
+}
+async function mm15BoardRead(event, proj, headers) {
+  if (headers['origin'] && headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  if (!mmAllowed('t-read', mmIp(event), MM15_LIMITS.read, Date.now())) return respond(429, { error: 'TOO_MANY' });
+  const q = event.queryStringParameters || {}, month = q.month ? mmStr(q.month, 7) : mm15Month(Date.now());
+  if (!MM15_MONTH.test(month)) return respond(400, { error: 'INVALID' });
+  const r = await readFile(proj.repo, proj.branch || 'main', mm15Board(month)); if (r.status !== 200 && r.status !== 404) return mm15Busy();
+  const all = mm15Rank(r.data && r.data.docs), out = { month, players: all.length, rows: all.slice(0, 25).map(({ p, ...x }) => x) };
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  if (auth) { const who = mm15Who(headers); if (!who.error) { const m = all.find(x => x.p === who.id); out.me = m ? { rank: m.rank, score: m.score } : null; } }
+  return respond(200, out);
+}
+
+/* --- the quarterly championship --- */
+async function mm15Finalists(proj, quarter) {
+  const ranks = [];
+  for (const m of mm15MonthsOf(quarter)) {
+    const r = await readFile(proj.repo, proj.branch || 'main', mm15Board(m)); if (r.status !== 200 && r.status !== 404) return null;
+    ranks.push([m, mm15Rank(r.data && r.data.docs)]);
+  }
+  const out = [], taken = new Set();
+  for (const [month, rows] of ranks) { const x = rows.find(y => !taken.has(y.p)); if (x) { taken.add(x.p); out.push({ p: x.p, name: x.name, month }); } }
+  return out;
+}
+async function mm15Champ(event, proj, headers, raw) {
+  if (headers['origin'] && headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  if (!mmAllowed('t-read', mmIp(event), MM15_LIMITS.read, Date.now())) return respond(429, { error: 'TOO_MANY' });
+  const c = mm15ChampCfg(raw), now = Date.now(); if (!c) return respond(200, { set: false });
+  const r = await readFile(proj.repo, proj.branch || 'main', mm15ChampPath(c.quarter)); if (r.status !== 200 && r.status !== 404) return mm15Busy();
+  const fin = (r.data && Array.isArray(r.data.finalists)) ? r.data.finalists : await mm15Finalists(proj, c.quarter);
+  if (!fin) return mm15Busy();
+  const out = { set: true, quarter: c.quarter, opens: new Date(c.opens).toISOString(), closes: new Date(c.closes).toISOString(), minutes: c.minutes,
+    open: now >= c.opens && now < c.closes, finalists: fin.map(f => ({ name: f.name, month: f.month })) };
+  const who = (headers['authorization'] || headers['Authorization']) ? mm15Who(headers) : { error: true };
+  if (!who.error) { const mine = fin.find(f => f.p === who.id), st = r.data && r.data.docs && r.data.docs[who.id]; out.me = { finalist: !!mine, started: !!st, total: st ? st.total : 0 }; }
+  if (now >= c.closes) {
+    const docs = (r.data && r.data.docs) || {};
+    out.standings = fin.map(f => ({ name: f.name, total: (docs[f.p] && docs[f.p].total) || 0, played: !!docs[f.p] }))
+      .sort((a, b) => b.total - a.total).map((x, i) => ({ rank: i + 1, ...x }));
+  }
+  return respond(200, out);
+}
+function mm15BoardFor(qs) {
+  const pool = qs.filter(q => q.champ === true), base = pool.length >= 30 ? pool : qs.filter(q => Number(q.level) === 3);
+  const cats = [...new Set(base.map(q => q.cat))].filter(c => base.filter(q => q.cat === c).length >= MM15_VALUES.length).slice(0, 6);
+  if (cats.length < 6) return null;
+  const cells = {};
+  cats.forEach((c, i) => { const list = base.filter(q => q.cat === c), order = mm15Shuffle(list.length);
+    MM15_VALUES.forEach((v, j) => { cells[i + '-' + j] = { id: list[order[j]].id, perm: mm15Shuffle(4), value: v }; }); });
+  return { cats, cells };
+}
+async function mm15ChampPlay(event, proj, headers, raw, who, step) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const c = mm15ChampCfg(raw), now = Date.now(); if (!c) return respond(404, { error: 'NOT_FOUND' });
+  if (!mmAllowed('t-champ', who.id, MM15_LIMITS.champ, now)) return respond(429, { error: 'TOO_MANY' });
+  const bank = await mm15Bank(proj); if (bank.error) return mm15Busy();
+  const fin = step === 'start' ? await mm15Finalists(proj, c.quarter) : null;
+  if (step === 'start' && !fin) return mm15Busy();
+  const b = pre.body, cell = mmStr(b.cell, 5), choice = b.choice === null || b.choice === undefined ? -1 : Number(b.choice);
+  if (step !== 'start' && !/^[0-5]-[0-4]$/.test(cell)) return respond(400, { error: 'INVALID' });
+  if (step === 'answer' && (!Number.isInteger(choice) || choice < -1 || choice > 3)) return respond(400, { error: 'INVALID' });
+  let out = null, stop = null;
+  const no = (status, error, message) => { stop = respond(status, { error, message }); throw new Error('stop'); };
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', mm15ChampPath(c.quarter), d => {
+    const docs = mm15Docs(d);
+    if (!Array.isArray(d.finalists)) { if (!fin) no(409, 'NOT_STARTED', 'Start the championship first.'); d.finalists = fin; }   /* fixed at the first start */
+    const me = d.finalists.find(f => f.p === who.id); if (!me) no(403, 'NOT_A_FINALIST', 'The championship is for this quarter’s three finalists.');
+    const st = docs[who.id];
+    if (step === 'start') {
+      if (now < c.opens) no(409, 'NOT_OPEN', 'The championship hasn’t opened yet.');
+      if (now >= c.closes) no(409, 'CLOSED', 'The championship window has closed.');
+      if (st) no(409, 'ALREADY', 'You’ve already played the championship.');
+      const board = mm15BoardFor(bank.qs); if (!board) no(503, 'NOT_READY', 'The Championship Board isn’t ready yet.');
+      const deadline = Math.min(now + c.minutes * 60_000, c.closes);
+      docs[who.id] = { start: now, deadline, cats: board.cats, cells: board.cells, picked: {}, open: null, total: 0 };
+      out = { cats: board.cats, values: MM15_VALUES, deadline: new Date(deadline).toISOString(), left: deadline - now };
+      return d;
+    }
+    if (!st) no(409, 'NOT_STARTED', 'Start the championship first.');
+    if (now > st.deadline + MM15_NET_MS) no(409, 'TIME', 'Time’s up. Your score is in.');
+    const x = st.cells[cell]; if (!x) no(400, 'INVALID');
+    const q = bank.byId.get(x.id); if (!q) no(502, 'UNAVAILABLE');
+    if (step === 'pick') {
+      if (st.picked[cell]) no(409, 'ALREADY', 'That square was already played.');
+      if (st.open && st.open !== cell) no(409, 'OPEN', 'Answer the square you opened first.');
+      st.open = cell;
+      out = { cell, cat: st.cats[Number(cell[0])], value: x.value, q: q.q, choices: x.perm.map(i => q.choices[i]), left: st.deadline - now };
+      return d;
+    }
+    if (st.open !== cell) no(409, 'NOT_OPEN', 'Open that square first.');
+    const right = choice >= 0 && x.perm[choice] === q.answer, points = right ? x.value : 0;
+    st.picked[cell] = { right, points, at: now }; st.open = null; st.total += points;
+    out = { right, answer: x.perm.indexOf(q.answer), points, total: st.total, left: st.deadline - now, done: Object.keys(st.picked).length >= 30 };
+    return d;
+  }, 'MyMISMO Trivia championship ' + step).catch(() => (stop ? { stop: true } : null));
+  if (stop) return stop;
+  if (!w || w.error) return mm15Busy();
+  return respond(200, out);
+}
+
+async function mm15Delete(event, proj, headers, who) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const now = Date.now(), branch = proj.branch || 'main';
+  if (!mmAllowed('t-round', who.id, MM15_LIMITS.round, now)) return respond(429, { error: 'TOO_MANY' });
+  const drop = async (path, msg) => {
+    const r = await readFile(proj.repo, branch, path); if (r.status === 404) return true; if (r.status !== 200) return false;
+    if (!(r.data && r.data.docs && r.data.docs[who.id])) return true;
+    const w = await updateRepoJson(proj.repo, branch, path, d => { delete mm15Docs(d)[who.id]; return d; }, msg).catch(() => null);
+    return !!(w && !w.error);
+  };
+  const pr = await readFile(proj.repo, branch, MM15.players), played = pr.data && pr.data.docs && pr.data.docs[who.id] && pr.data.docs[who.id].months;
+  const months = Array.isArray(played) ? played.filter(m => MM15_MONTH.test(m)) : []; for (let i = 0; i < 12; i++) { const t = new Date(now); t.setUTCDate(15); t.setUTCMonth(t.getUTCMonth() - i); const m = mm15Month(t.getTime()); if (!months.includes(m)) months.push(m); }
+  /* boards go first and the player record last, so a retry after a failure still knows every month */
+  let ok = true;
+  for (const m of months) ok = (await drop(mm15Board(m), 'MyMISMO Trivia player deleted their account')) && ok;
+  ok = ok && await mm16Forget(proj, who.id);   /* their Head to Head games */
+  ok = ok && await drop(MM15.seen, 'MyMISMO Trivia player deleted their account') && await drop(MM15.players, 'MyMISMO Trivia player deleted their account');
+  const r = await updateRepoJson(proj.repo, branch, mm18Shard(proj.repo, MM15.plays, who.id), d => { const docs = mm15Docs(d); for (const k of Object.keys(docs)) if (k === who.id || k.startsWith(who.id + ':')) delete docs[k]; return d; }, 'MyMISMO Trivia player deleted their account').catch(() => null);
+  if (!ok || !r || r.error) return mm15Busy();
+  return respond(200, { ok: true });
+}
+
+async function mm15Ready(raw) {
+  const now = Date.now(), m = mm15Month(now), c = mm15ChampCfg(raw);
+  return respond(200, { ok: true, month: m, quarter: mm15QuarterOf(m), board: { secs: MM15_PLAY_SECS, values: MM15_VALUES },
+    champ: c ? { quarter: c.quarter, opens: new Date(c.opens).toISOString(), closes: new Date(c.closes).toISOString(), minutes: c.minutes, open: now >= c.opens && now < c.closes } : null });
+}
+/* The championship dates the MISMO team sets in Team HQ (trivia/settings.json) win over projects.json's triviaChamp. */
+const mm15SetCache = { at: 0, value: null };
+async function mm15Settings(proj, fresh) {
+  const now = Date.now(); if (!fresh && mm15SetCache.value && now - mm15SetCache.at < 60_000) return mm15SetCache.value;
+  const r = await readFile(proj.repo, proj.branch || 'main', 'trivia/settings.json');
+  if (r.status !== 200 && r.status !== 404) return mm15SetCache.value || {};
+  mm15SetCache.at = now; mm15SetCache.value = (r.data && typeof r.data === 'object') ? r.data : {}; return mm15SetCache.value;
+}
+async function mm15RawWithSettings(proj) {
+  const raw = await mm15Raw().catch(() => null); if (!raw) return null;
+  const st = await mm15Settings(proj).catch(() => ({}));
+  return st && st.champ ? { ...raw, triviaChamp: st.champ } : raw;
+}
+/* --- Team HQ: MISMO Trivia for the MISMO team (staff sign-in, the people in alertSenders) ---
+ *   GET  /mymismo/staff/trivia  -> { month, quarter, boards: [{ month, players, top: [{ rank, name, score, right }] }] (this month
+ *        and the three before, top 10 each), champ: { quarter, opens, closes, minutes, open } | null,
+ *        quarters: [{ quarter, finalists: [{ name, month }], standings? }] (this quarter and the last) }
+ *   POST /mymismo/staff/trivia  { champ: { quarter, opens, closes, minutes } }  -> { ok, champ }   (sets the championship;
+ *        champ: null clears it). Kept in trivia/settings.json with who set it. */
+async function mm15StaffTrivia(method, event, proj, headers) {
+  const raw = await mm15Raw().catch(() => null); if (!raw) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  const staff = (Array.isArray(raw.alertSenders) ? raw.alertSenders : []).map(x => String(x).toLowerCase());
+  if (t.error || !t.sub || t.kind || !staff.includes(String(t.sub).toLowerCase())) return respond(403, { error: 'NOT_ALLOWED' });
+  const dir = await loadAccess();
+  if (dir.error || !personByEmail(dir.people, t.sub) || tokenIsStale(t, personByEmail(dir.people, t.sub))) return respond(401, { error: 'SIGN_IN' });
+  const branch = proj.branch || 'main', now = Date.now();
+  if (method === 'POST') {
+    const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+    const c = pre.body.champ;
+    if (c !== null) {
+      const cfg = mm15ChampCfg({ triviaChamp: c });
+      if (!cfg) return respond(400, { error: 'INVALID', problems: ['A championship needs a quarter like 2027-Q1, an opening and closing time (closing after opening) and 1 to 120 minutes.'] });
+    }
+    const w = await updateRepoJson(proj.repo, branch, 'trivia/settings.json', d => {
+      if (c === null) delete d.champ; else d.champ = { quarter: c.quarter, opens: new Date(Date.parse(c.opens)).toISOString(), closes: new Date(Date.parse(c.closes)).toISOString(), minutes: Number(c.minutes) };
+      d.setBy = String(t.sub).toLowerCase(); d.at = now; return d;
+    }, 'MyMISMO Trivia championship set in Team HQ').catch(() => null);
+    if (!w || w.error) return respond(502, { error: 'NOT_SAVED' });
+    await mm15Settings(proj, true).catch(() => null);
+    return respond(200, { ok: true, champ: w.data.champ || null });
+  }
+  const month = mm15Month(now), boards = [];
+  for (let i = 0; i < 4; i++) {
+    const d = new Date(now); d.setUTCDate(15); d.setUTCMonth(d.getUTCMonth() - i); const m = mm15Month(d.getTime());
+    const r = await readFile(proj.repo, branch, mm15Board(m)); if (r.status !== 200 && r.status !== 404) return mm15Busy();
+    const all = mm15Rank(r.data && r.data.docs);
+    boards.push({ month: m, players: all.length, top: all.slice(0, 10).map(({ p, ...x }) => x) });
+  }
+  const q = mm15QuarterOf(month), y = Number(q.slice(0, 4)), k = Number(q.slice(6)), prev = k === 1 ? (y - 1) + '-Q4' : y + '-Q' + (k - 1);
+  const quarters = [];
+  for (const qq of [q, prev]) {
+    const r = await readFile(proj.repo, branch, mm15ChampPath(qq));
+    const fin = (r.data && Array.isArray(r.data.finalists)) ? r.data.finalists : await mm15Finalists(proj, qq);
+    if (!fin) return mm15Busy();
+    const docs = (r.data && r.data.docs) || {};
+    quarters.push({ quarter: qq, finalists: fin.map(f => ({ name: f.name, month: f.month })),
+      standings: Object.keys(docs).length ? fin.map(f => ({ name: f.name, total: (docs[f.p] && docs[f.p].total) || 0, played: !!docs[f.p] })).sort((a, b) => b.total - a.total) : null });
+  }
+  const st = await mm15Settings(proj, true).catch(() => ({})), c = mm15ChampCfg(st && st.champ ? { triviaChamp: st.champ } : raw);
+  return respond(200, { month, quarter: q, boards, quarters,
+    champ: c ? { quarter: c.quarter, opens: new Date(c.opens).toISOString(), closes: new Date(c.closes).toISOString(), minutes: c.minutes, open: now >= c.opens && now < c.closes } : null });
+}
+async function mm15Route(method, subPath, event, proj, headers) {
+  if (!proj || proj.key !== MM_PROJECT) return respond(404, { error: 'NOT_FOUND' });
+  const raw = await mm15RawWithSettings(proj).catch(() => null); if (!raw) return respond(404, { error: 'NOT_FOUND' });
+  if (!process.env.AUTH_SECRET) return respond(500, { error: 'NO_AUTH_SECRET' });
+  const want = { '/trivia/ready': 'GET', '/trivia/board': 'GET', '/trivia/champ': 'GET', '/trivia/code': 'POST', '/trivia/verify': 'POST',
+    '/trivia/play': 'GET', '/trivia/play/start': 'POST', '/trivia/play/pick': 'POST', '/trivia/play/answer': 'POST', '/trivia/play/end': 'POST', '/trivia/play/wager': 'POST', '/trivia/play/say': 'POST', '/trivia/play/skip': 'POST',
+    '/trivia/champ/start': 'POST', '/trivia/champ/pick': 'POST', '/trivia/champ/answer': 'POST', '/trivia/delete': 'POST',
+    '/trivia/h2h': 'GET', '/trivia/h2h/players': 'GET', '/trivia/h2h/challenge': 'POST', '/trivia/h2h/find': 'POST', '/trivia/h2h/play': 'POST', '/trivia/h2h/decline': 'POST', '/trivia/h2h/contact': 'POST' }[subPath];
+  if (!want) return respond(404, { error: 'NOT_FOUND' });
+  if (method !== want) return respond(405, { error: 'METHOD' });
+  if (subPath === '/trivia/ready') return mm15Ready(raw);
+  if (subPath === '/trivia/board') return mm15BoardRead(event, proj, headers);
+  if (subPath === '/trivia/champ') return mm15Champ(event, proj, headers, raw);
+  if (subPath === '/trivia/code') return mm15Code(event, proj, headers);
+  if (subPath === '/trivia/verify') return mm15Verify(event, proj, headers);
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN', message: 'MyMISMO only works from MISMO’s own site.' });
+  const who = mm15Who(headers); if (who.error) return who.error;
+  if (subPath === '/trivia/play' || subPath.startsWith('/trivia/play/')) return mm15Play(method, subPath === '/trivia/play' ? '' : subPath.slice('/trivia/play/'.length), event, proj, headers, who);
+  if (subPath === '/trivia/delete') return mm15Delete(event, proj, headers, who);
+  if (subPath.startsWith('/trivia/h2h')) return mm16Route(subPath, event, proj, headers, who);   /* Head to Head */
+  return mm15ChampPlay(event, proj, headers, raw, who, subPath.slice('/trivia/champ/'.length));
+}
+/* --- Head to Head (relay request 15; Jonna, Nov 25, 2026) ------------------------------------------------------------
+ * Jonna, Nov 26, 2026: Head to Head is Hard only, so it's played on the Board. Two players, the same board (the same 30
+ * squares, the same questions, the same Double square), highest score wins (a tie goes to whoever spent less time answering).
+ * Nobody waits for the other: the one who starts plays first, then the other plays the same questions when they're ready.
+ * Two ways to start, the player's choice:
+ *   Challenge Someone      pick one of your Trivia contacts. Once you've played, it's theirs to accept and play, or
+ *                          decline. No deadline: the Board's own 20-second clock on each square is the only timer
+ *                          (Jonna, Nov 26, 2026).
+ *   Find Me an Opponent    if someone else's open game is waiting, you play its questions against their score; if not,
+ *                          you play first and the next person who asks gets your game. It waits until someone does.
+ * Trivia contacts (Jonna, Nov 26, 2026): find a player by name and add them; once they accept, you can challenge each
+ * other. POST /trivia/h2h/contact { to, action: 'add'|'accept'|'decline'|'remove' }. GET /trivia/h2h lists them.
+ * Kept in trivia/contacts.json: { docs: { <player id>: { <other id>: { s: 'sent'|'got'|'ok', at } } } }.
+ * No computer opponent. Head to Head games never count for the monthly leaderboard. Nothing is emailed or pushed: the
+ * app shows Your Turn when it next asks. Kept in trivia/h2h.json, by game id:
+ *   { a, aName, b, bName, mode: 'pick'|'open', board: { cats, cells }, made, sent, exp, aScore, bScore, status }
+ * Each player's board is played with /trivia/play/pick, /answer and /end and { game } (see the ranked Board).
+ *   status: 'first' (the starter is playing), 'theirs' (waiting for b), 'open' (waiting for anyone), 'done', 'declined',
+ *   'expired'. A score is { total, right, ms, at }.
+ * The app reviewers' account plays only against reviewAccount.contacts (MISMO staff) and is never offered to anyone else. */
+const MM16 = { games: 'trivia/h2h.json', contacts: 'trivia/contacts.json' };
+const MM16_MAX_WAITING = 10, MM16_KEEP = 30 * 86_400_000, MM16_MAX_CONTACTS = 300, MM16_MAX_ASKS = 50;
+const MM16_GAME = /^H[0-9a-z]{6,20}$/;
+function mm16Tidy(docs, now) {   /* no deadlines (Jonna, Nov 26, 2026); finished games are dropped after 30 days */
+  for (const [k, g] of Object.entries(docs)) {
+    if (!g || typeof g !== 'object') { delete docs[k]; continue; }
+    if (['done', 'declined', 'expired'].includes(g.status) && now - (g.ended || g.made) > MM16_KEEP) delete docs[k];
+  }
+  return docs;
+}
+function mm16ContactOf(all, me, them) { return all && all[me] && all[me][them] ? all[me][them].s : ''; }
+/* the contacts screen: accepted contacts, requests waiting for you, and the ones you sent */
+function mm16ContactLists(all, players, me) {
+  const out = { contacts: [], requests: [], sent: [] }, mine = (all && all[me]) || {};
+  for (const [id, c] of Object.entries(mine)) {
+    const p = players[id]; if (!p) continue;
+    const row = { id, name: mmStr(p.name, 60) };
+    if (c.s === 'ok') out.contacts.push(row); else if (c.s === 'got') out.requests.push(row); else if (c.s === 'sent') out.sent.push(row);
+  }
+  for (const k of Object.keys(out)) out[k].sort((x, y) => x.name.localeCompare(y.name));
+  return out;
+}
+function mm16View(id, g, me) {
+  const mine = g.a === me, other = mine ? { id: g.b, name: g.bName } : { id: g.a, name: g.aName };
+  const myScore = mine ? g.aScore : g.bScore, theirScore = mine ? g.bScore : g.aScore;
+  let state = g.status;
+  if (g.status === 'theirs') state = mine ? 'waiting' : 'your-turn';
+  if (g.status === 'open') state = 'waiting';
+  if (g.status === 'first') state = mine ? 'playing' : 'waiting';
+  const out = { id, mode: g.mode, state, opponent: other.name || null, made: new Date(g.made).toISOString(), expires: null,
+    you: myScore ? { total: myScore.total, right: myScore.right } : null };
+  if (g.status === 'done') { out.them = theirScore ? { total: theirScore.total, right: theirScore.right } : null; out.result = g.winner === 'tie' ? 'tie' : (g.winner === (mine ? 'a' : 'b') ? 'won' : 'lost'); }
+  return out;   /* their score shows only once both have played */
+}
+async function mm16Contacts(who) {
+  if (!who.review) return null;
+  const rv = await mm15Review().catch(() => null);
+  return new Set((rv ? rv.contacts : []).map(e => mm15IdOf(String(e).toLowerCase())));
+}
+async function mm16Route(subPath, event, proj, headers, who) {
+  const now = Date.now(), branch = proj.branch || 'main';
+  if (subPath === '/trivia/h2h' || subPath === '/trivia/h2h/players') {
+    if (!mmAllowed('t-read', who.id, MM15_LIMITS.read, now)) return respond(429, { error: 'TOO_MANY' });
+    if (subPath === '/trivia/h2h/players') {   /* search players by name to challenge (shown as on the leaderboard: first name and last initial) */
+      const q = mmStr((event.queryStringParameters || {}).q, 40).trim().toLowerCase(); if (q.length < 2) return respond(200, { players: [] });
+      const pr = await readFile(proj.repo, branch, MM15.players); if (pr.status !== 200 && pr.status !== 404) return mm15Busy();
+      const only = await mm16Contacts(who);
+      const players = Object.entries((pr.data && pr.data.docs) || {}).filter(([id, p]) => p && id !== who.id && !p.review && (!only || only.has(id))
+        && String(p.name || '').toLowerCase().includes(q)).slice(0, 10).map(([id, p]) => ({ id, name: mmStr(p.name, 60) }));
+      return respond(200, { players });
+    }
+    const r = await readFile(proj.repo, branch, MM16.games); if (r.status !== 200 && r.status !== 404) return mm15Busy();
+    const docs = mm16Tidy(JSON.parse(JSON.stringify((r.data && r.data.docs) || {})), now), only = await mm16Contacts(who);
+    const games = Object.entries(docs).filter(([, g]) => g.a === who.id || (g.b === who.id && g.status !== 'first')).sort((x, y) => y[1].made - x[1].made).map(([id, g]) => mm16View(id, g, who.id));
+    const tally = { won: 0, lost: 0, tied: 0 }; games.forEach(g => { if (g.result === 'won') tally.won++; if (g.result === 'lost') tally.lost++; if (g.result === 'tie') tally.tied++; });
+    const openNow = Object.values(docs).filter(g => g.status === 'open' && g.a !== who.id && (only ? only.has(g.a) : !g.review)).length;
+    const [cr, pr2] = await Promise.all([readFile(proj.repo, branch, MM16.contacts), readFile(proj.repo, branch, MM15.players)]);
+    if ((cr.status !== 200 && cr.status !== 404) || (pr2.status !== 200 && pr2.status !== 404)) return mm15Busy();
+    const lists = mm16ContactLists((cr.data && cr.data.docs) || {}, (pr2.data && pr2.data.docs) || {}, who.id);
+    return respond(200, { games, tally, openGames: openNow, yourTurn: games.filter(g => g.state === 'your-turn').length, ...lists });
+  }
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  if (!mmAllowed('t-round', who.id, MM15_LIMITS.round, now)) return respond(429, { error: 'TOO_MANY', message: 'That’s a lot of games in an hour. Please wait a bit.' });
+  const bank = await mm15Bank(proj); if (bank.error) return mm15Busy();
+  const b = pre.body, gameId = mmStr(b.game, 24);
+  let stop = null, play = null;
+  const no = (status, error, message) => { stop = respond(status, { error, message }); throw new Error('stop'); };
+
+  if (subPath === '/trivia/h2h/contact') {   /* add a Trivia contact, accept or decline a request, or remove one */
+    const to = mmStr(b.to, 20), action = ['add', 'accept', 'decline', 'remove'].includes(b.action) ? b.action : '';
+    if (!MM_ID.test(to) || to === who.id || !action) return respond(400, { error: 'INVALID', message: 'Pick a player.' });
+    const pr = await readFile(proj.repo, branch, MM15.players); if (pr.status !== 200 && pr.status !== 404) return mm15Busy();
+    const players = (pr.data && pr.data.docs) || {};
+    if (action === 'add' && (!players[to] || players[to].review)) return respond(404, { error: 'NO_PLAYER', message: 'That player isn’t playing MISMO Trivia.' });
+    let state = '';
+    const w = await updateRepoJson(proj.repo, branch, MM16.contacts, d => {
+      const all = mm15Docs(d), me = all[who.id] = all[who.id] || {}, them = all[to] = all[to] || {}, cur = me[to] ? me[to].s : '';
+      if (action === 'add') {
+        if (cur === 'ok' || cur === 'sent') { state = cur; return d; }
+        if (cur === 'got') { me[to] = { s: 'ok', at: now }; them[who.id] = { s: 'ok', at: now }; state = 'ok'; return d; }   /* they had asked you: now you're contacts */
+        if (Object.keys(me).length >= MM16_MAX_CONTACTS) no(429, 'TOO_MANY_CONTACTS', 'That’s the most Trivia contacts you can have.');
+        if (Object.values(me).filter(c => c.s === 'sent').length >= MM16_MAX_ASKS) no(429, 'TOO_MANY_ASKS', 'You have a lot of requests waiting. Try again once some are answered.');
+        me[to] = { s: 'sent', at: now }; them[who.id] = { s: 'got', at: now }; state = 'sent'; return d;
+      }
+      if (action === 'accept') {
+        if (cur !== 'got') no(409, 'NO_REQUEST', 'There’s no request from that player.');
+        me[to] = { s: 'ok', at: now }; them[who.id] = { s: 'ok', at: now }; state = 'ok'; return d;
+      }
+      delete me[to]; delete them[who.id]; state = ''; return d;   /* decline or remove: gone for both, quietly */
+    }, 'MyMISMO Trivia contacts').catch(() => (stop ? { stop: true } : null));
+    if (stop) return stop;
+    if (!w || w.error) return mm15Busy();
+    return respond(200, { ok: true, state });
+  }
+  if (subPath === '/trivia/h2h/challenge' || subPath === '/trivia/h2h/find') {
+    const to = mmStr(b.to, 20), pick = subPath === '/trivia/h2h/challenge';
+    if (pick && (!MM_ID.test(to) || to === who.id)) return respond(400, { error: 'INVALID', message: 'Pick someone to challenge.' });
+    const pr = await readFile(proj.repo, branch, MM15.players); if (pr.status !== 200 && pr.status !== 404) return mm15Busy();
+    const players = (pr.data && pr.data.docs) || {}, only = await mm16Contacts(who);
+    if (pick && (!players[to] || players[to].review || (only && !only.has(to)))) return respond(404, { error: 'NO_PLAYER', message: 'That player isn’t playing MISMO Trivia.' });
+    if (pick && !only) {   /* Jonna, Nov 26, 2026: you can challenge your Trivia contacts, once they've accepted */
+      const cr = await readFile(proj.repo, branch, MM16.contacts); if (cr.status !== 200 && cr.status !== 404) return mm15Busy();
+      if (mm16ContactOf((cr.data && cr.data.docs) || {}, who.id, to) !== 'ok') return respond(403, { error: 'NOT_A_CONTACT', message: 'Add them as a Trivia contact first. Once they accept, you can challenge them.' });
+    }
+    const sr = await readFile(proj.repo, branch, MM15.seen); if (sr.status !== 200 && sr.status !== 404) return mm15Busy();
+    const fresh = mm15PlayBoard(bank.qs, (sr.data && sr.data.docs && sr.data.docs[who.id]) || [], bank.finals);
+    if (!fresh) return respond(503, { error: 'NOT_READY', message: 'Head to Head opens once there are enough questions in six categories.' });
+    const w = await updateRepoJson(proj.repo, branch, MM16.games, d => {
+      const docs = mm16Tidy(mm15Docs(d), now);
+      if (Object.values(docs).filter(g => g.a === who.id && ['first', 'theirs', 'open'].includes(g.status)).length >= MM16_MAX_WAITING)
+        no(429, 'TOO_MANY_WAITING', 'You have 10 games waiting on other players. Play again once some finish.');
+      if (!pick) {   /* someone else's open game first: the one that's waited longest */
+        const take = Object.entries(docs).filter(([, g]) => g.status === 'open' && g.a !== who.id && (only ? only.has(g.a) : !g.review)).sort((x, y) => x[1].made - y[1].made)[0];
+        if (take) { const [id, g] = take; g.b = who.id; g.bName = who.name || 'Player'; g.status = 'theirs'; g.exp = null; g.bStarted = now; play = { id, board: g.board, as: 'b', vs: g.aName, theirs: true }; return d; }
+      }
+      const id = 'H' + now.toString(36) + randomInt(0, 1_296).toString(36);
+      docs[id] = { a: who.id, aName: who.name || 'Player', b: pick ? to : null, bName: pick ? mmStr(players[to].name, 60) : null, mode: pick ? 'pick' : 'open',
+        board: fresh, made: now, exp: null, aScore: null, bScore: null, status: 'first', ...(who.review ? { review: true } : {}) };
+      play = { id, board: fresh, as: 'a', vs: pick ? docs[id].bName : null, theirs: false };
+      return d;
+    }, pick ? 'MyMISMO Trivia Head to Head challenge' : 'MyMISMO Trivia Head to Head find an opponent').catch(() => (stop ? { stop: true } : null));
+    if (stop) return stop;
+    if (!w || w.error) return mm15Busy();
+  } else {
+    if (!MM16_GAME.test(gameId)) return respond(400, { error: 'INVALID' });
+    const w = await updateRepoJson(proj.repo, branch, MM16.games, d => {
+      const docs = mm16Tidy(mm15Docs(d), now), g = docs[gameId];
+      if (!g || g.b !== who.id) no(404, 'NO_GAME', 'That game isn’t there any more.');
+      if (g.status !== 'theirs' || g.bScore || (subPath === '/trivia/h2h/play' && g.bStarted)) no(409, 'NOT_YOUR_TURN', g.status === 'expired' ? 'That challenge ran out of time.' : g.bStarted && !g.bScore ? 'You’ve already started this game. Pick up where you left off.' : 'That game isn’t waiting for you.');
+      if (subPath === '/trivia/h2h/decline') { g.status = 'declined'; g.ended = now; return d; }
+      g.bStarted = g.bStarted || now; play = { id: gameId, board: g.board, as: 'b', vs: g.aName, theirs: true };
+      return d;
+    }, subPath === '/trivia/h2h/decline' ? 'MyMISMO Trivia Head to Head declined' : 'MyMISMO Trivia Head to Head your turn').catch(() => (stop ? { stop: true } : null));
+    if (stop) return stop;
+    if (!w || w.error) return mm15Busy();
+    if (subPath === '/trivia/h2h/decline') return respond(200, { ok: true });
+  }
+  const view = await mm15PlayCreate(proj, who.id + ':' + play.id, play.board, now); if (!view) return mm15Busy();
+  return respond(200, { game: play.id, opponent: play.vs, second: play.theirs, ...view });
+}
+/* a player's Head to Head board is done (or ended): record the score; once both have played, the higher total wins */
+async function mm16Record(proj, who, gameId, pl, now) {
+  const score = { total: pl.total, right: pl.right, ms: pl.ms || 0, at: now };
+  let view = null;
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', MM16.games, d => {
+    const docs = mm15Docs(d), g = docs[gameId]; if (!g) return d;
+    if (g.a === who.id && g.status === 'first') {
+      g.aScore = score;
+      g.status = g.mode === 'pick' ? 'theirs' : 'open'; g.exp = null;   /* no deadline */
+      g.sent = now;
+    } else if (g.b === who.id && g.status === 'theirs' && !g.bScore) {
+      g.bScore = score; g.status = 'done'; g.ended = now;
+      const A = g.aScore || { total: 0, ms: 0 };
+      g.winner = A.total !== score.total ? (A.total > score.total ? 'a' : 'b') : (A.ms !== score.ms ? (A.ms < score.ms ? 'a' : 'b') : 'tie');
+    }
+    view = mm16View(gameId, g, who.id); return d;
+  }, 'MyMISMO Trivia Head to Head board finished').catch(() => null);
+  const ids = Object.keys(pl.picked).map(k => pl.cells[k] && pl.cells[k].id).filter(Boolean);
+  if (ids.length) await updateRepoJson(proj.repo, proj.branch || 'main', MM15.seen, d => {
+    const docs = mm15Docs(d), list = Array.isArray(docs[who.id]) ? docs[who.id].filter(x => !ids.includes(x)) : [];
+    docs[who.id] = [...list, ...ids].slice(-400); return d;
+  }, 'MyMISMO Trivia questions seen').catch(() => null);
+  return w && !w.error ? view : null;
+}
+/* deleting a trivia account: their open games go, and they're left out of finished ones (shown as "a former player") */
+async function mm16Forget(proj, id) {
+  const br = proj.branch || 'main';
+  const r = await readFile(proj.repo, br, MM16.games); if (r.status !== 200 && r.status !== 404) return false;
+  if (r.status === 200 && Object.values((r.data && r.data.docs) || {}).some(g => g && (g.a === id || g.b === id))) {
+    const w = await updateRepoJson(proj.repo, br, MM16.games, d => {
+      const docs = mm15Docs(d);
+      for (const [k, g] of Object.entries(docs)) {
+        if (!g || (g.a !== id && g.b !== id)) continue;
+        if (g.status !== 'done' && g.status !== 'declined' && g.status !== 'expired') { delete docs[k]; continue; }
+        if (g.a === id) { g.a = null; g.aName = 'A former player'; } else { g.b = null; g.bName = 'A former player'; }
+      }
+      return d;
+    }, 'MyMISMO Trivia player deleted their account').catch(() => null);
+    if (!w || w.error) return false;
+  }
+  const cr = await readFile(proj.repo, br, MM16.contacts); if (cr.status === 404) return true; if (cr.status !== 200) return false;
+  const all0 = (cr.data && cr.data.docs) || {};
+  if (!all0[id] && !Object.values(all0).some(m => m && m[id])) return true;
+  const c = await updateRepoJson(proj.repo, br, MM16.contacts, d => {   /* and they're off everyone's Trivia contacts */
+    const all = mm15Docs(d); delete all[id]; for (const k of Object.keys(all)) if (all[k]) delete all[k][id]; return d;
+  }, 'MyMISMO Trivia player deleted their account: contacts').catch(() => null);
+  return !!(c && !c.error);
+}
+/* --- A sign-in for Apple's and Google's app reviewers (relay request 15; Jonna approved Nov 25, 2026) ---
+ * Reviewers must be able to try every sign-in feature but can't read a MISMO inbox, so projects.json's mymismo entry can
+ * hold "reviewAccount": { "email": "<an address MISMO controls>", "codeSha256": "<sha-256 hex of 'mymismo-review:' + a
+ * six-digit code>", "contacts": ["<emails of MISMO staff the reviewer may see and message>"] }. The code itself goes only
+ * in App Store Connect's and Play Console's review notes, never in a repository. For that one address: no email is sent,
+ * the fixed code works for any open summit, the reviewer is hidden from everyone, and sees and can message only the
+ * contacts (so reviewers never see or reach real attendees). Delete the entry to turn it off. */
+async function mm15Review(email) {
+  const raw = (await projects())[MM_PROJECT] || {}, r = raw.reviewAccount;
+  if (!r || typeof r !== 'object' || !mmEmailOk(String(r.email || '').toLowerCase()) || !/^[0-9a-f]{64}$/.test(String(r.codeSha256 || ''))) return null;
+  if (email && String(r.email).toLowerCase() !== email) return null;
+  return { email: String(r.email).toLowerCase(), hash: String(r.codeSha256), contacts: (Array.isArray(r.contacts) ? r.contacts : []).map(x => String(x).toLowerCase()).filter(mmEmailOk) };
+}
+const mm15ReviewOk = (rv, code) => hashesMatch(rv.hash, createHash('sha256').update('mymismo-review:' + code).digest('hex'));
+/* --- App store rules for the attendee features (relay request 15, Nov 25, 2026) ---
+ * Apple (App Review Guideline 1.2 and 5.1.1(v)) and Google Play require, for any app where people make an account and
+ * can message each other: a way to delete the account inside the app, a way to report offensive content, a way to block
+ * (request 13 has it) and a filter that keeps objectionable words out.
+ *   POST /mymismo/att/delete                          -> { ok }   (attendee: removes their directory entry and every
+ *                                                        conversation they were in, for that summit)
+ *   POST /mymismo/att/report { id, reason, note }     -> { ok }   (attendee: kept in att/<summit>/reports.json for the
+ *                                                        MISMO team, who see it in Summit HQ; reason is one of
+ *                                                        harassment, spam, inappropriate, other)
+ * The filter: messages and profile words are checked against a short built-in list of profanity, plus any words in
+ * projects.json's mymismo entry "blockedWords": [...] (MISMO adds its own there without a code change). */
+const MM15_WORDS = ['fuck', 'fucking', 'shit', 'bullshit', 'cunt', 'bitch', 'asshole', 'motherfucker', 'dickhead', 'bastard', 'whore', 'slut', 'retard'];
+const MM15_REASONS = ['harassment', 'spam', 'inappropriate', 'other'];
+function mm15Bad(text, extra) {
+  const words = MM15_WORDS.concat((Array.isArray(extra) ? extra : []).map(w => String(w).toLowerCase().trim()).filter(w => /^[a-z0-9' -]{2,40}$/.test(w)));
+  const t = ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9' ]+/g, ' ').replace(/\s+/g, ' ') + ' ';
+  return words.some(w => t.includes(' ' + w + ' ') || t.includes(' ' + w + 's '));
+}
+async function mm15Words() { const raw = (await projects())[MM_PROJECT]; return raw && Array.isArray(raw.blockedWords) ? raw.blockedWords : []; }
+async function mm15AttExtra(subPath, proj, who, b, now) {
+  const branch = proj.branch || 'main';
+  if (subPath === '/att/report') {
+    if (!MM_ID.test(String(b.id)) || b.id === who.id) return respond(400, { error: 'INVALID' });
+    const reason = MM15_REASONS.includes(b.reason) ? b.reason : 'other', note = mmStr(b.note, 500);
+    if (!mmAllowed('report', who.id, 20, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
+    const w = await updateRepoJson(proj.repo, branch, `att/${who.summit}/reports.json`, d => {
+      d.reports = Array.isArray(d.reports) ? d.reports : [];
+      d.reports.push({ id: 'RP' + now.toString(36), about: b.id, by: who.id, reason, note, at: now, status: 'open' });
+      if (d.reports.length > 2000) d.reports = d.reports.slice(-2000);
+      return d;
+    }, 'MyMISMO: an attendee reported someone').catch(() => null);
+    if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'Your report couldn’t be sent just now. Please try again.' });
+    return respond(200, { ok: true });
+  }
+  /* delete: the directory entry, every conversation they were in, and blocks that name them */
+  if (!mmAllowed('profile', who.id, MM_LIMITS.profile, now)) return respond(429, { error: 'TOO_MANY' });
+  const a = await updateRepoJson(proj.repo, branch, mmPeoplePath(who.summit), d => {
+    const docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {}; d.docs = docs;
+    docs[who.id] = { hidden: true, deleted: true, at: now };   /* nothing about them is kept; this only stops their registration row showing again */
+    for (const p of Object.values(docs)) if (p && Array.isArray(p.blocked)) p.blocked = p.blocked.filter(x => x !== who.id);
+    return d;
+  }, 'MyMISMO: an attendee deleted their account').catch(() => null);
+  const m = await updateRepoJson(proj.repo, branch, mmMsgPath(who.summit), d => {
+    const docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {}; d.docs = docs;
+    for (const [k, t] of Object.entries(docs)) if (!t || !Array.isArray(t.p) || t.p.includes(who.id)) delete docs[k];
+    return d;
+  }, 'MyMISMO: an attendee deleted their account').catch(() => null);
+  const ph = await readFile(proj.repo, branch, `att/${who.summit}/photos/${who.id}.json`);
+  const pw = ph.status === 200 ? await updateRepoJson(proj.repo, branch, `att/${who.summit}/photos/${who.id}.json`, () => ({ s: '', v: 0 }), 'MyMISMO: an attendee deleted their account').catch(() => null) : { ok: true };
+  if (!a || a.error || !m || m.error || !pw || pw.error) return respond(502, { error: 'NOT_SAVED', message: 'That couldn’t be finished just now. Please try again.' });
+  return respond(200, { ok: true });
+}
+/* PUT /mymismo/att/my-photo { data } -> { me }: a square headshot the app has already shrunk (a JPEG or PNG data: URL, 150 KB at
+ * most); data '' removes it. Kept at att/<summit>/photos/<id>.json; the directory says only whether there is one (and its version). */
+async function mm15Photo(event, proj, headers, who, now) {
+  if (String(event.body || '').length > 160_000) return respond(413, { error: 'TOO_LARGE', message: 'That picture is too large.' });
+  const parsed = parseBody(event, 160_000); if (parsed.error) return parsed.error;
+  const data = String((parsed.body && parsed.body.data) || '');
+  if (data && !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]{100,153000}$/.test(data)) return respond(400, { error: 'INVALID', problems: ['That picture couldn’t be used. Try a JPEG or PNG.'] });
+  if (!mmAllowed('profile', who.id, MM_LIMITS.profile, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
+  const branch = proj.branch || 'main', v = data ? now : 0;
+  const w = await updateRepoJson(proj.repo, branch, `att/${who.summit}/photos/${who.id}.json`, () => ({ s: data, v }), 'MyMISMO attendee headshot').catch(() => null);
+  if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'Your picture couldn’t be saved just now. Please try again.' });
+  let out = null;
+  const p = await updateRepoJson(proj.repo, branch, mmPeoplePath(who.summit), d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    const me = d.docs[who.id]; if (!me || me.deleted) throw new Error('stop'); me.photo = v; me.at = now; out = me; return d;
+  }, 'MyMISMO attendee headshot').catch(() => null);
+  if (!p || p.error) return respond(502, { error: 'NOT_SAVED', message: 'Your picture couldn’t be saved just now. Please try again.' });
+  return respond(200, { me: mmMe(who.id, out, who.email) });
+}
+/* For the MISMO team (staff sign-in, the people in alertSenders): the reports, newest first, with names, and closing one.
+ *   GET  /mymismo/staff/reports[?summit=<id>]   -> { reports: [{ summit, id, about, aboutName, byName, reason, note, at, status, action }], open }
+ *   POST /mymismo/staff/reports { summit, id, status: 'closed' | 'open', action }   -> { ok }
+ * Team HQ shows these (CN-041). Leave out summit to get every summit's. Nothing is emailed. */
+async function mm15Staff(method, event, proj, headers) {
+  const raw = (await projects())[MM_PROJECT] || {};
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  const staff = (Array.isArray(raw.alertSenders) ? raw.alertSenders : []).map(x => String(x).toLowerCase());
+  if (t.error || !t.sub || t.kind || !staff.includes(String(t.sub).toLowerCase())) return respond(403, { error: 'NOT_ALLOWED' });
+  const dir = await loadAccess();
+  if (dir.error || !personByEmail(dir.people, t.sub) || tokenIsStale(t, personByEmail(dir.people, t.sub))) return respond(401, { error: 'SIGN_IN' });
+  const branch = proj.branch || 'main';
+  if (method === 'GET') {   /* one summit, or with no summit given every summit in the attendee list (for Team HQ) */
+    const q = mmStr((event.queryStringParameters || {}).summit, 31);
+    let ids = [q];
+    if (!q) { const feed = await mmFeed(proj); if (feed.error) return respond(502, { error: 'UNAVAILABLE' }); ids = Object.keys(feed.summits); }
+    else if (!MM_SUMMIT.test(q)) return respond(400, { error: 'INVALID' });
+    const reports = [];
+    for (const summit of ids) {
+      const r = await readFile(proj.repo, branch, `att/${summit}/reports.json`); if (r.status === 404) continue;
+      const ppl = await mmReadPeople(proj, summit);
+      if (r.status !== 200 || ppl.error) return respond(502, { error: 'UNAVAILABLE' });
+      const name = id => (ppl.docs[id] && mmStr(ppl.docs[id].name, 120)) || 'Deleted account';
+      for (const x of (r.data && r.data.reports) || []) reports.push({ summit, id: x.id, about: x.about, aboutName: name(x.about), byName: name(x.by), reason: x.reason, note: mmStr(x.note, 500), at: x.at, status: x.status === 'closed' ? 'closed' : 'open', action: mmStr(x.action, 300) });
+    }
+    reports.sort((x, y) => y.at - x.at);
+    return respond(200, { reports, open: reports.filter(x => x.status === 'open').length });
+  }
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, summit = mmStr(b.summit, 31), id = mmStr(b.id, 20);
+  if (!MM_SUMMIT.test(summit) || !/^RP[0-9a-z]+$/.test(id)) return respond(400, { error: 'INVALID' });
+  const w = await updateRepoJson(proj.repo, branch, `att/${summit}/reports.json`, d => {
+    const x = (Array.isArray(d.reports) ? d.reports : []).find(y => y.id === id); if (!x) throw new Error('none');
+    x.status = b.status === 'open' ? 'open' : 'closed'; x.action = mmStr(b.action, 300); x.by_staff = String(t.sub).toLowerCase(); x.closedAt = Date.now(); return d;
+  }, 'MyMISMO: the MISMO team handled a report').catch(() => null);
+  if (!w || w.error) return respond(502, { error: 'NOT_SAVED' });
+  return respond(200, { ok: true });
+}
+export function __resetMyMismo15() { mm15BankCache.at = 0; mm15BankCache.value = null; mm15SetCache.at = 0; mm15SetCache.value = null; }
+
+
+
 export async function handler(event, context) {
   try { return await route(event, context); }
   catch (e) {
@@ -2439,6 +5397,8 @@ export async function handler(event, context) {
 
 async function route(event, context) {
   currentContext = context || null;
+  if (event && event.mymismoMirror === true && !event.requestContext) return mm18Mirror();   /* relay request 18: the schedule, never a web request */
+  if (event && event.mymismoWgRemind === true && !event.requestContext) return mm20Remind();   /* relay request 20: every 5 minutes, never a web request */
   const method = (event.requestContext?.http?.method || 'GET').toUpperCase();
   const rawPath = event.rawPath || '/';
   const headers = Object.fromEntries(Object.entries(event.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
@@ -2459,6 +5419,7 @@ async function route(event, context) {
     return respond(503, { error: 'CONFIG_UNAVAILABLE', message: 'Saving is briefly unavailable. Nothing was written — try again in a minute.' });
   }
   const subPath = projMatch ? (projMatch[2] || '/') : '/';
+  if (proj && proj.key === MM_PROJECT && proj.repo) { MM_OWN_REPOS.add('/repos/' + proj.repo + '/'); mm18Repo = proj.repo; }   /* relay request 17: MyMISMO's saves go on its own GitHub budget */
   currentProjectKey = proj ? proj.key : null;
   if (proj) responseOrigin = proj.origin;
   /* Relay request 11: a public form sent from one of its project's listed websites (formOrigins) is answered to that
@@ -2484,9 +5445,17 @@ async function route(event, context) {
     if (!proj || proj.key !== SUG_PROJECT) return respond(404, { error: 'NOT_FOUND' });
     return suggestionSubmit(event, proj, headers);
   }
+  if (method === 'POST' && subPath === '/helpdesk/submit') { /* relay request 12: the MISMO Link help form, no sign-in */
+    if (!proj || proj.key !== HD_PROJECT) return respond(404, { error: 'NOT_FOUND' });
+    return helpdeskSubmit(event, proj, headers);
+  }
   if (method === 'POST' && subPath === '/agreements/submit') {   /* relay request 10: the MISMO Link AI beta signing pages, no sign-in */
     if (!proj || proj.key !== AGR_PROJECT) return respond(404, { error: 'NOT_FOUND' });
     return agreementSubmit(event, proj, headers);
+  }
+  if (method === 'POST' && subPath === '/signups/submit') {   /* relay request 13: MISMO Media's public forms, guarded */
+    if (!proj || proj.key !== SU_PROJECT) return respond(404, { error: 'NOT_FOUND' });
+    return signupsSubmit(event, proj, headers);
   }
   if (method === 'POST' && subPath === '/ideas/submit') {   /* relay request 10: the public Submit an Idea form, no sign-in */
     if (!proj || proj.key !== IDEA_PROJECT) return respond(404, { error: 'NOT_FOUND' });
@@ -2504,6 +5473,66 @@ async function route(event, context) {
     if (method === 'GET' && subPath === '/poll/ready') return respond(200, { ok: true });
     if (method !== 'POST') return respond(405, { error: 'METHOD' });
     return subPath === '/poll/view' ? schedView(event, proj, headers) : schedAnswer(event, proj, headers);
+  }
+  if (subPath === '/group-poll/ready' || subPath === '/group-poll/view' || subPath === '/group-poll/answer') {   /* relay request 12: Huddle's respondents, no sign-in */
+    if (!proj || proj.key !== GP_PROJECT || !proj.groupPolls) return respond(404, { error: 'NOT_FOUND' });
+    if (method === 'GET' && subPath === '/group-poll/ready') return respond(200, { ok: true });
+    if (method !== 'POST' || subPath === '/group-poll/ready') return respond(405, { error: 'METHOD' });
+    return subPath === '/group-poll/view' ? gpView(event, proj, headers) : gpAnswer(event, proj, headers);
+  }
+  if (proj && proj.key === MM_PROJECT && (subPath.startsWith('/scan/') || subPath === '/photos' || subPath.startsWith('/photos/'))) return mm17Route(method, subPath, event, proj, headers);   /* relay request 17: scanning and Summit Photos */
+  if (subPath.startsWith('/trivia/')) return mm15Route(method, subPath, event, proj, headers);   /* relay request 15: MyMISMO Trivia */
+  if (subPath === '/staff/trivia') {   /* relay request 15: MISMO Trivia in Team HQ */
+    if (!proj || proj.key !== MM_PROJECT) return respond(404, { error: 'NOT_FOUND' });
+    if (method !== 'GET' && method !== 'POST') return respond(405, { error: 'METHOD' });
+    return mm15StaffTrivia(method, event, proj, headers);
+  }
+  if (subPath === '/staff/stats') {   /* relay request 17: MyMISMO's numbers for MISMO Media's Results page */
+    if (!proj || proj.key !== MM_PROJECT) return respond(404, { error: 'NOT_FOUND' });
+    if (method !== 'GET') return respond(405, { error: 'METHOD' });
+    return mm17Stats(event, proj, headers);
+  }
+  if (subPath === '/survey/answer' || subPath === '/staff/survey') {   /* relay request 21: the summit survey */
+    const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
+    if (subPath === '/survey/answer') { if (method !== 'POST') return respond(405, { error: 'METHOD' }); return mm21Answer(event, mm, headers); }
+    if (method !== 'GET') return respond(405, { error: 'METHOD' }); return mm21Results(event, mm, headers);
+  }
+  if (subPath === '/staff/reports') {   /* relay request 15: attendee reports for the MISMO team */
+    const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
+    if (method !== 'GET' && method !== 'POST') return respond(405, { error: 'METHOD' });
+    return mm15Staff(method, event, mm, headers);
+  }
+  if (subPath.startsWith('/push/') || subPath === '/slides/have') {   /* relay request 14: MyMISMO alerts and slide counts */
+    const mm = await mmConfig(proj).catch(() => null);
+    if (!mm) return respond(404, { error: 'NOT_FOUND' });
+    proj = mm;
+    if (subPath === '/push/news') {   /* relay request 16: MISMO Matters and Mic'd Up notifications */
+      if (method === 'GET') return mm16newsList(event, proj, headers);
+      if (method === 'POST') return mm16news(event, proj, headers);
+      return respond(405, { error: 'METHOD' });
+    }
+    const want = { '/push/ready': 'GET', '/push/alerts': 'GET', '/slides/have': 'GET', '/push/subscribe': 'POST', '/push/unsubscribe': 'POST', '/push/send': 'POST' }[subPath];
+    if (!want) return respond(404, { error: 'NOT_FOUND' });
+    if (method !== want) return respond(405, { error: 'METHOD' });
+    if (subPath === '/push/ready') return mm14ready(proj);
+    if (subPath === '/push/alerts') return mm14alerts(event, proj, headers);
+    if (subPath === '/slides/have') return mm14have(event, proj, headers);
+    if (subPath === '/push/send') return mm14send(event, proj, headers);
+    return mm14subscribe(event, proj, headers, subPath === '/push/subscribe');
+  }
+  if (subPath.startsWith('/att/')) {   /* relay request 13: MyMISMO's summit attendees, no staff sign-in */
+    const mm = await mmConfig(proj).catch(() => null);
+    if (!mm) return respond(404, { error: 'NOT_FOUND' });
+    proj = mm;
+    if (!process.env.AUTH_SECRET) return respond(500, { error: 'NO_AUTH_SECRET' });
+    if (subPath === '/att/ready') return method === 'GET' ? mmReady(proj) : respond(405, { error: 'METHOD' });
+    if (subPath === '/att/code') return method === 'POST' ? mmCode(event, proj, headers) : respond(405, { error: 'METHOD' });
+    if (subPath === '/att/verify') return method === 'POST' ? mmVerify(event, proj, headers) : respond(405, { error: 'METHOD' });
+    if (subPath === '/att/slides' || subPath === '/att/slide') return method === 'GET' ? mm14slides(event, proj, headers, subPath) : respond(405, { error: 'METHOD' });   /* relay request 14 */
+    const ok = { '/att/me': 'GET', '/att/directory': 'GET', '/att/messages': 'GET', '/att/profile': 'PUT', '/att/block': 'POST', '/att/message': 'POST', '/att/report': 'POST', '/att/delete': 'POST', '/att/photo': 'GET', '/att/my-photo': 'PUT' }[subPath];
+    if (!ok) return respond(404, { error: 'NOT_FOUND' });
+    if (method !== ok) return respond(405, { error: 'METHOD' });
+    return mmSigned(method, subPath, event, proj, headers);
   }
   if (method === 'POST' && subPath === '/auth/code') {   /* relay request 10: the emailed code */
     if (!proj) return respond(404, { error: 'UNKNOWN_PROJECT' });
@@ -2623,19 +5652,27 @@ async function route(event, context) {
     if (method === 'GET') {
       const r = await acctRead(PREFS_PATH); if (r.error) return respond(502, { error: r.error });
       const mine = (r.data.people && r.data.people[key]) || {};
-      return respond(200, { prefs: { pins: Array.isArray(mine.pins) ? mine.pins : [] }, savedAt: mine.savedAt || null, known: !!mine.savedAt });
+      return respond(200, { prefs: { pins: Array.isArray(mine.pins) ? mine.pins : [], bookmarks: mine.bookmarks && typeof mine.bookmarks === 'object' ? mine.bookmarks : null },
+        savedAt: mine.savedAt || null, known: !!mine.savedAt });
     }
     if (payload.va) return respond(403, { error: 'VIEW_AS_READ_ONLY', message: 'Viewing as someone else is read-only.' });
     const { body, error } = parseBody(event); if (error) return error;
-    const raw = body && body.prefs && body.prefs.pins;
-    if (!Array.isArray(raw)) return respond(400, { error: 'BAD_PREFS', message: 'Send { prefs: { pins: [...] } }.' });
+    /* A save may send pins, bookmarks or both (bookmarks: the sign-in menu, Jonna's request of 28 Nov 2026). Whatever it
+     * doesn't send is kept, so saving the home page's pins never wipes the menu's bookmarks, or the other way round. */
+    const prefsIn = body && body.prefs, raw = prefsIn && prefsIn.pins, hasBm = !!prefsIn && Object.prototype.hasOwnProperty.call(prefsIn, 'bookmarks');
+    const bookmarks = hasBm ? cleanBookmarks(prefsIn.bookmarks) : undefined;
+    if ((raw !== undefined && !Array.isArray(raw)) || (raw === undefined && !hasBm) || (hasBm && !bookmarks))
+      return respond(400, { error: 'BAD_PREFS', message: 'Send { prefs: { pins: [...] } }, { prefs: { bookmarks: { items: [...] } } } or both.' });
     const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
-    const pins = raw.slice(0, PREFS_MAX_PINS).map(x => ({ kind: ['tool', 'page', 'task'].includes(x && x.kind) ? x.kind : '', key: str(x && x.key, 60), id: str(x && x.id, 200),
-      title: str(x && x.title, 200), page: str(x && x.page, 200), href: str(x && x.href, 300) })).filter(x => x.kind && x.id && x.title && /^\/[^/]/.test(x.href));
-    const w = await acctUpdate(PREFS_PATH, d => { d.people = d.people || {}; d.people[key] = { pins, savedAt: new Date().toISOString() }; return d; },
-      `Pins saved (${me.name || key})`);
+    const pins = Array.isArray(raw) ? raw.slice(0, PREFS_MAX_PINS).map(x => ({ kind: ['tool', 'page', 'task'].includes(x && x.kind) ? x.kind : '', key: str(x && x.key, 60), id: str(x && x.id, 200),
+      title: str(x && x.title, 200), page: str(x && x.page, 200), href: str(x && x.href, 300) })).filter(x => x.kind && x.id && x.title && /^\/[^/]/.test(x.href)) : undefined;
+    const what = pins && bookmarks ? 'Pins and bookmarks' : pins ? 'Pins' : 'Bookmarks';
+    const w = await acctUpdate(PREFS_PATH, d => { d.people = d.people || {}; const was = d.people[key] || {};
+      const next = Object.assign({}, was, { savedAt: new Date().toISOString() });
+      if (pins) next.pins = pins; if (bookmarks) next.bookmarks = bookmarks;
+      d.people[key] = next; return d; }, `${what} saved (${me.name || key})`);
     if (w.error) return respond(w.error === 'CONFLICT' ? 409 : 502, { error: w.error });
-    return respond(200, { saved: pins.length });
+    return respond(200, Object.assign({}, pins ? { saved: pins.length } : {}, bookmarks ? { bookmarks: bookmarks.items.reduce((n, x) => n + (x.kind === 'folder' ? x.items.length : 1), 0) } : {}));
   }
   if (method === 'POST' && subPath === '/auth/view-as') {
     if (!proj) return respond(404, { error: 'UNKNOWN_PROJECT' });
@@ -2682,7 +5719,10 @@ async function route(event, context) {
   const isAsk = subPath === '/ask';
   const isBreakglass = /^\/breakglass(\/[A-Za-z0-9-]+)?$/.test(subPath), isActivity = subPath === '/activity', isUsage = subPath === '/ask-usage';
   const isIdeaFile = subPath === '/ideas/file';   /* relay request 10: an idea's attachment, for administrators */
-  if (!dataMatch && !potentialMatch && !isFacilitators && !configMatch && !commitMatch && !fileMatch && !isAccess && !isAsk && !isBreakglass && !isActivity && !isUsage && !isIdeaFile) return respond(404, { error: 'NOT_FOUND' });
+  const historyMatch = subPath.match(/^\/history\/([^/]+)$/);   /* relay request 13: who changed what */
+  const isGpVotes = subPath === '/group-poll/votes';   /* relay request 12: Huddle's answers, for each poll's own organizer */
+  if (isGpVotes && (proj.key !== GP_PROJECT || !proj.groupPolls)) return respond(404, { error: 'NOT_FOUND' });
+  if (!dataMatch && !potentialMatch && !isFacilitators && !configMatch && !commitMatch && !fileMatch && !isAccess && !isAsk && !isBreakglass && !isActivity && !isUsage && !isIdeaFile && !isGpVotes && !historyMatch) return respond(404, { error: 'NOT_FOUND' });
   if (configMatch && !CONFIG_FILES[configMatch[1]]) return respond(404, { error: 'NOT_FOUND' });
 
   const who = await authenticate(headers, repo, branch);
@@ -2722,8 +5762,11 @@ async function route(event, context) {
       message: 'Your account has view access to this application. You can read it but not save changes.' });
   }
 
+  if (isAsk && method === 'POST') { const r = await askCheck(proj, who); if (r) return r; }   /* see SAVE AND EMAIL CHECKS */
   if (isAsk) return method === 'POST' ? askRoute(proj, who, event) : respond(405, { error: 'METHOD' });
   if (isBreakglass) return breakGlass(method, subPath, event, who);
+  if (isGpVotes) return method === 'GET' ? gpVotes(proj, who) : respond(405, { error: 'METHOD' });
+  if (historyMatch) return method === 'GET' ? historyRoute(proj, historyMatch[1], event, repo, branch) : respond(405, { error: 'METHOD' });
   if (isIdeaFile) return proj.key !== IDEA_PROJECT ? respond(404, { error: 'NOT_FOUND' }) : method === 'GET' ? ideaFile(event, proj, who) : respond(405, { error: 'METHOD' });
   if (isActivity) return method === 'GET' ? activity(event, who) : respond(405, { error: 'METHOD' });
   if (isUsage) return method === 'GET' ? askUsage(who) : respond(405, { error: 'METHOD' });
@@ -2867,6 +5910,16 @@ async function route(event, context) {
     else { const pb = parseBody(event, MAX_COMMIT_BYTES); paths = (pb.body && Array.isArray(pb.body.files) ? pb.body.files : []).map(f => (f && f.path) || ''); }
     if (paths.some(x => norm(x) === SUG_PATH)) return respond(403, { error: 'NOT_ALLOWED', message: 'Glossary suggestions are read and saved through the console\u2019s Suggestions section.' });
   }
+  /* The CMS activity log only grows (relay request 13): /commit can't write it, however the path is written. */
+  if (CHECKED.has(proj.key) && commitMatch) {   /* see SAVE AND EMAIL CHECKS */
+    const pb = parseBody(event, MAX_COMMIT_BYTES), paths = (pb.body && Array.isArray(pb.body.files) ? pb.body.files : []).map(f => (f && f.path) || '');
+    const r = await commitCheck(proj, who, paths); if (r) return r;
+  }
+  if (proj.key === CMS_PROJECT && commitMatch) {
+    const norm = x => String(x || '').replace(/\\/g, '/').split('/').filter(seg => seg && seg !== '.').join('/');
+    const pb = parseBody(event, MAX_COMMIT_BYTES), paths = (pb.body && Array.isArray(pb.body.files) ? pb.body.files : []).map(f => (f && f.path) || '');
+    if (paths.some(x => norm(x) === CMS_LOG_PATH)) return respond(403, { error: 'LOG_APPEND_ONLY', message: 'The activity log is added to through /data only.' });
+  }
   if (membersPaths(proj).size && (fileMatch || commitMatch)) {
     const mp = membersPaths(proj); let paths = [];
     if (fileMatch) paths = [decodeURIComponent(fileMatch[1])];
@@ -2876,6 +5929,7 @@ async function route(event, context) {
   if (fileMatch && method === 'GET') {
     const wanted = decodeURIComponent(fileMatch[1]);
     if (wanted.includes('..') || wanted.startsWith('/')) return respond(400, { error: 'BAD_PATH' });
+    { const t5 = await teamReceiptCheck(proj, wanted, who); if (t5) return t5; }   /* see SAVE AND EMAIL CHECKS */
     if (!pathAllowed(wanted, proj.readable)) {
       return respond(403, { error: 'PATH_NOT_READABLE', path: wanted,
         message: 'That file is outside what this application holds.' });
@@ -2912,6 +5966,12 @@ async function route(event, context) {
     /* Work Requests: each person's own (see WORK REQUESTS: EACH PERSON'S OWN). */
     const ownRule = OWNED_FILES[proj.key] && OWNED_FILES[proj.key][id];
     if (ownRule) return ownedData(ownRule, method, id, event, who, repo, branch);
+    if (CHECKED.has(proj.key) && (method === 'GET' || method === 'PUT')) {   /* see SAVE AND EMAIL CHECKS */
+      let pb = null; if (method === 'PUT') { pb = parseBody(event); if (pb.error) return pb.error; }
+      const g = await savesCheck(proj, id, method, pb && pb.body, who);
+      if (g.refused) return g.refused;
+      if (g.content) event = { ...event, body: JSON.stringify({ ...pb.body, content: g.content }) };
+    }
     if (proj.membersOnly && Object.prototype.hasOwnProperty.call(proj.membersOnly, id)) return membersData(proj, proj.membersOnly[id], method, id, event, who);
     const filePath = `data/${id}.json`;
 
@@ -2929,6 +5989,7 @@ async function route(event, context) {
       if (!body || typeof body.content !== 'object' || body.content === null) return respond(400, { error: 'BAD_CONTENT' });
       if (body.sha != null && !BLOB_SHA.test(body.sha)) return respond(400, { error: 'BAD_SHA' });
       if (proj.key === MMS_PROJECT && mmsGuarded(id)) { const refused = await mmsSaveCheck(id, body, who, repo, branch); if (refused) return refused; }   /* see THE MMS */
+      if (proj.key === CMS_PROJECT && id === CMS_LOG) { const refused = await cmsLogCheck(body, repo, branch); if (refused) return refused; }   /* see THE CMS ACTIVITY LOG */
 
       const payload = { ...body.content, savedBy: who.name, savedAt: new Date().toISOString() };
       const { status, json } = await github('PUT', `/repos/${repo}/contents/${filePath}`, {
