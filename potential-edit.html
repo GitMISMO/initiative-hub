@@ -29,7 +29,7 @@
 <script src="dashboard-data.js?v=b92abd159d"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap">
 <style>
   /* Summit HQ's own tokens, as the admin panel wears them. Every colour on the page comes
      from here, so dark mode is a second block rather than a hunt through the rules. */
@@ -45,7 +45,7 @@
     --bad:#B3372C; --bad-soft:#FBE9E7; --scrim:rgba(6,32,47,.55); --input-bg:#FFFFFF;
     --shadow-s:0 1px 2px rgba(15,49,76,.06);
     --shadow:0 1px 2px rgba(15,49,76,.06), 0 10px 26px -18px rgba(15,49,76,.45);
-    --font:"Libre Franklin",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    --font:"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --hq-h:68px; --rail-w:240px; --rail-mini:62px;
     /* The domains keep their own colours (the color tour depends on them). */
     --brand:#2A4DFF; --teal:#0E9488; --gold:#D97706; --rose:#C2255C; --violet:#7C3AED; --fuchsia:#C026D3;
@@ -119,7 +119,7 @@
   .rail nav button[aria-current] svg,.rail nav a[aria-current] svg{opacity:1;stroke:var(--sky)}
   .rail nav button:focus-visible,.rail nav a:focus-visible,.theme-btn:focus-visible,.railhide:focus-visible{outline:2px solid var(--sky);outline-offset:-2px}
   .rail nav .count{margin-left:auto;font-style:normal;font-size:11px;font-weight:600;color:rgba(255,255,255,.6);
-    background:rgba(255,255,255,.1);border-radius:999px;padding:0 7px;line-height:18px}
+    background:rgba(255,255,255,.1);border-radius:4px;padding:0 7px;line-height:18px}
   .rail nav .count:empty{display:none}
   .rail .foot{margin-top:auto;padding:8px 8px 10px;border-top:1px solid rgba(80,164,219,.2);display:flex;flex-direction:column;gap:1px}
   /* narrowed: icons only, the chevron turned round to open it again */
@@ -167,7 +167,7 @@
   .back{font-size:13px;font-weight:600;color:var(--accent);text-decoration:none;white-space:nowrap}
   .back:hover{text-decoration:underline}
   .dom{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--ink-2);border:1px solid var(--line-2);
-    background:var(--surface);border-radius:999px;padding:2px 11px 2px 9px}
+    background:var(--surface);border-radius:4px;padding:2px 11px 2px 9px}
   .dom::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--dom-color,var(--line-3));flex:0 0 auto}
   .dom.tbd{font-style:italic;color:var(--ink-3)} .dom.tbd::before{display:none}
 
@@ -214,7 +214,7 @@
   .drop strong{display:block;color:var(--ink);margin-bottom:4px}
   .or{text-align:center;color:var(--ink-3);font-size:12px;margin:12px 0}
   .chips{display:flex;flex-wrap:wrap;gap:8px}
-  .chip{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--line-2);border-radius:999px;font-size:12.5px;
+  .chip{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--line-2);border-radius:4px;font-size:12.5px;
     font-weight:500;color:var(--ink);background:var(--surface);cursor:pointer;user-select:none}
   .chip input{margin:0;accent-color:var(--accent)}
   .chip.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:700}

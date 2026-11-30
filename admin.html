@@ -42,7 +42,7 @@
 <script src="dashboard-data.js?v=b92abd159d"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap">
 <style>
   /* Summit HQ's own tokens. Every colour on the page comes from here, so dark mode is a
      second block rather than a hunt through the rules. */
@@ -60,8 +60,8 @@
     --code-bg:#06202f; --code-ink:#E9F4FB;
     --scrim:rgba(6,32,47,.55);
     --shadow:0 1px 2px rgba(15,49,76,.06), 0 10px 26px -18px rgba(15,49,76,.45);
-    /* Libre Franklin, like the rest of the Initiative Hub (Perry, 29 Sept). */
-    --font:"Libre Franklin",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    /* IBM Plex Sans, the MISMO build standard, like the rest of the Initiative Hub (30 Nov 2026; Libre Franklin before). */
+    --font:"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --hq-h:68px; --rail-w:240px; --rail-mini:62px;
     color-scheme:light;
   }
@@ -130,7 +130,7 @@
   .rail nav button[aria-current] svg{opacity:1;stroke:var(--sky)}
   .rail nav button:focus-visible,.theme-btn:focus-visible,.railhide:focus-visible{outline:2px solid var(--sky);outline-offset:-2px}
   .rail nav .count{margin-left:auto;font-style:normal;font-size:11px;font-weight:600;color:rgba(255,255,255,.6);
-    background:rgba(255,255,255,.1);border-radius:999px;padding:0 7px;line-height:18px}
+    background:rgba(255,255,255,.1);border-radius:4px;padding:0 7px;line-height:18px}
   .railgrp{border-top:1px solid rgba(80,164,219,.16);margin-top:4px;padding-top:7px}
   .railgrp > span{display:block;font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:rgba(255,255,255,.52);font-weight:700;padding:4px 20px 0}
   .railgrp nav{padding-top:4px}
@@ -169,7 +169,7 @@
 
   .legend{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;font-size:12.5px;color:var(--ink-2)}
   .legend span.k{display:inline-flex;align-items:center;gap:7px}
-  .pill{display:inline-flex;align-items:center;font-size:11.5px;font-weight:600;padding:1px 9px;border-radius:999px;line-height:20px;white-space:nowrap}
+  .pill{display:inline-flex;align-items:center;font-size:11.5px;font-weight:600;padding:1px 9px;border-radius:4px;line-height:20px;white-space:nowrap}
   .p-edit{background:var(--good-soft);color:var(--good)}
   .p-view{background:var(--accent-soft);color:var(--accent)}
   .p-none{color:var(--ink-3);font-style:italic;font-weight:500;padding-inline:0}
@@ -288,7 +288,7 @@
   .modal h2{margin:0 0 6px;font-size:16px}
   .modal p{margin:0;color:var(--ink-2);font-size:13px}
   .modal pre{background:var(--code-bg);color:var(--code-ink);padding:14px;border-radius:4px;font-size:16px;letter-spacing:.04em;
-    text-align:center;margin:12px 0;user-select:all;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+    text-align:center;margin:12px 0;user-select:all;overflow-x:auto;font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-variant-numeric:tabular-nums}
 
   /* phone width: the sections shrink to icons, as Summit HQ's do, and each row stacks */
   @media (max-width:760px){
@@ -321,14 +321,14 @@ body.next main.nx-main{max-width:1400px}
 .logoplate{transition:transform .15s ease}
 a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
 .nx-main{min-width:0}
-.nx-main h1{font-family:Archivo,sans-serif;font-size:22px;margin:0;color:var(--ink)}
+.nx-main h1{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:22px;margin:0;color:var(--ink)}
 .nx-main .sub{color:var(--ink-2,#546F88);font-size:13px;margin-top:3px}
 .nx-main .view{display:block}
 .nx-main .view[hidden]{display:none}
 .nx-main .view .wrap, .nx-main .view .page{max-width:none;padding:0}
 .nx .nx-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .nx .nx-bar .grow{flex:1}
-.nx .chip{border:1px solid var(--line-2,#D5E2ED);border-radius:999px;padding:5px 11px;background:var(--surface);font:inherit;font-weight:600;font-size:12px;color:var(--ink-2,#456179);cursor:pointer}
+.nx .chip{border:1px solid var(--line-2,#D5E2ED);border-radius:4px;padding:5px 11px;background:var(--surface);font:inherit;font-weight:600;font-size:12px;color:var(--ink-2,#456179);cursor:pointer}
 .nx .chip[aria-pressed="true"]{background:var(--ink);color:var(--surface);border-color:var(--ink)}
 .nx .chip i{font-style:normal;opacity:.7;margin-left:4px}
 .nx .card2{background:var(--surface);border:1px solid var(--line-2,#D5E2ED);border-radius:12px;box-shadow:var(--shadow)}
@@ -349,11 +349,11 @@ a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
 .nx .prow .psum{font-size:12.5px;color:var(--ink)}
 .nx .prow .pflags{display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end}
 .nx .av2{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;color:var(--surface);font-weight:700;flex:none}
-.nx .tag{font-size:10.5px;font-weight:700;border-radius:999px;padding:2px 8px;background:var(--line);color:var(--ink-2,#456179);white-space:nowrap}
+.nx .tag{font-size:10.5px;font-weight:700;border-radius:4px;padding:2px 8px;background:var(--line);color:var(--ink-2,#456179);white-space:nowrap}
 .nx .tag.admin{background:var(--accent-soft);color:var(--accent)}
 .nx .tag.lock{background:var(--bad-soft);color:var(--bad)}
 .nx .tag.exp{background:var(--warn-soft);color:var(--warn-ink)}
-.nx .lv{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:2px 8px}
+.nx .lv{display:inline-block;font-size:11px;font-weight:700;border-radius:4px;padding:2px 8px}
 .nx .lv.is-edit{background:var(--good-soft);color:var(--good)}
 .nx .lv.is-view{background:var(--accent-soft);color:var(--accent)}
 .nx .muted{color:var(--ink-3,#7E98AE)}
@@ -363,7 +363,7 @@ a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
 .nx .panel2.empty2{color:var(--ink-3,#7E98AE);font-size:13px;min-height:120px;justify-content:center;align-items:center;text-align:center}
 .nx .ph{display:flex;gap:12px;align-items:center}
 .nx .ph .pn{flex:1;min-width:0}
-.nx .ph .pn b{font-family:Archivo,sans-serif;font-size:17px;display:block}
+.nx .ph .pn b{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:17px;display:block}
 .nx .ph .pn small{color:var(--ink-3,#7E98AE);font-size:12px}
 .nx details.menu{position:relative}
 .nx details.menu summary{list-style:none;cursor:pointer;padding:5px 10px}
@@ -413,7 +413,7 @@ a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
 .nx .avt{position:relative;display:inline-flex;margin-left:-6px} .nx .avt:first-child{margin-left:0} .nx .stack .avt .av2{margin-left:0}
 .nx .avt:hover::after,.nx .avt:focus-visible::after{content:attr(data-name);position:absolute;bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);background:var(--ink);color:var(--surface);font-size:11.5px;font-weight:600;padding:4px 8px;border-radius:6px;white-space:nowrap;z-index:6;pointer-events:none}
 .nx .avt:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:50%}
-.nx button.more{margin-left:5px;border:1px solid var(--line-2,#D5E2ED);background:var(--surface);color:var(--ink-2,#456179);font:inherit;font-size:11.5px;font-weight:700;border-radius:999px;padding:1px 7px;cursor:pointer} .nx button.more:hover,.nx button.more[aria-expanded="true"]{border-color:var(--accent);color:var(--ink)}
+.nx button.more{margin-left:5px;border:1px solid var(--line-2,#D5E2ED);background:var(--surface);color:var(--ink-2,#456179);font:inherit;font-size:11.5px;font-weight:700;border-radius:4px;padding:1px 7px;cursor:pointer} .nx button.more:hover,.nx button.more[aria-expanded="true"]{border-color:var(--accent);color:var(--ink)}
 .nx .morepop{position:absolute;left:14px;right:14px;top:calc(100% - 6px);background:var(--surface);border:1px solid var(--line-2,#D5E2ED);border-radius:10px;box-shadow:var(--shadow);padding:6px;z-index:7;display:flex;flex-direction:column;gap:2px;cursor:default}
 .nx .morepop span[role=listitem]{display:flex;align-items:center;gap:8px;padding:5px 6px;font-size:12.5px;font-weight:500;color:var(--ink)}
 .nx .tc-head .fold{margin-left:auto;color:var(--ink-3,#7E98AE)}
@@ -441,7 +441,7 @@ a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
 .nx .act-filters input[type=search]{flex:1 1 260px;min-width:200px;height:38px;border:1px solid var(--line,#D5E2ED);border-radius:8px;padding:0 12px;font:inherit;background:var(--card,#fff);color:inherit}
 .nx .act-filters select{height:38px;border:1px solid var(--line,#D5E2ED);border-radius:8px;padding:0 10px;font:inherit;background:var(--card,#fff);color:inherit}
 .nx .act-kinds{display:flex;gap:6px;flex-wrap:wrap}
-.nx .act-kinds .f{border:1px solid var(--line,#D5E2ED);border-radius:999px;padding:6px 12px;background:var(--card,#fff);font:inherit;font-weight:700;font-size:13px;color:var(--ink2,#456179);cursor:pointer}
+.nx .act-kinds .f{border:1px solid var(--line,#D5E2ED);border-radius:4px;padding:6px 12px;background:var(--card,#fff);font:inherit;font-weight:700;font-size:13px;color:var(--ink2,#456179);cursor:pointer}
 .nx .act-kinds .f i{font-style:normal;opacity:.65;margin-left:5px;font-weight:600}
 .nx .act-kinds .f.on{background:var(--navy,#0F314C);border-color:var(--navy,#0F314C);color:#fff}
 .nx .act-grid{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:16px;align-items:start}
@@ -454,7 +454,7 @@ a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
 .nx .act-what{line-height:1.45} .nx .act-why{color:var(--ink3,#7E98AE)}
 .nx .act-time{color:var(--ink3,#7E98AE);font-size:12.5px;white-space:nowrap}
 .nx .act-more{border:0;background:none;color:var(--ink3,#7E98AE);cursor:pointer;font-size:13px;padding:2px}
-.nx .act-tag{display:inline-block;font-size:11.5px;font-weight:800;border-radius:999px;padding:3px 9px;text-align:center;justify-self:start}
+.nx .act-tag{display:inline-block;font-size:11.5px;font-weight:800;border-radius:4px;padding:3px 9px;text-align:center;justify-self:start}
 .nx .k-acc{background:#E2F3EC;color:#0B6B47} .nx .k-acct{background:#E3EEF8;color:#22598A} .nx .k-sign{background:#FBE5E4;color:#A23B36} .nx .k-view{background:#EEE7FA;color:#5B3FA6} .nx .k-bg{background:#FCEFD6;color:#8A5F16}
 .nx .act-det{margin:0 16px 12px 152px;border:1px solid var(--line,#E1E8EF);border-radius:10px;overflow:auto}
 .nx .act-det table{width:100%;border-collapse:collapse;font-size:13px}
@@ -481,18 +481,18 @@ a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
 .nx .bg-form fieldset{border:0;padding:0;margin:0;display:flex;gap:16px;flex-wrap:wrap} .nx .bg-form legend{font-size:13px;font-weight:700;margin-bottom:5px}
 .nx .bg-form .chk{display:inline-flex;gap:6px;align-items:center;font-weight:400}
 .nx .bg-acts{display:flex;gap:8px;justify-content:flex-end}
-.rail .bg-count{margin-left:auto;background:#D99A2B;color:#fff;border-radius:999px;padding:1px 7px;font-size:11.5px}
+.rail .bg-count{margin-left:auto;background:#D99A2B;color:#fff;border-radius:4px;padding:1px 7px;font-size:11.5px}
 
 /* Claude usage: spending by tool (relay request 9) */
 .nx #useMonth{height:38px;border:1px solid var(--line,#D5E2ED);border-radius:8px;padding:0 10px;font:inherit;background:var(--card,#fff);color:inherit}
 .nx .use-card{overflow:auto}
 /* Security (Perry, 16 Oct 2026) */
 .nx .sec-grid{display:grid;gap:14px;margin-top:16px}
-.nx .sec-card h2{font-family:Archivo,sans-serif;font-size:15px;margin:0;padding:14px 18px 10px;color:var(--ink)}
+.nx .sec-card h2{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:15px;margin:0;padding:14px 18px 10px;color:var(--ink)}
 .nx .sec-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 16px;align-items:start;padding:11px 18px 12px;border-top:1px solid var(--line)}
 .nx .sec-row b{display:block;font-size:13.5px;color:var(--ink)}
 .nx .sec-row p{margin:3px 0 0;font-size:13px;line-height:1.5;color:var(--ink-2);max-width:76ch}
-.nx .sec-st{font-size:12px;font-weight:600;white-space:nowrap;border-radius:999px;padding:3px 10px;background:var(--sunk);color:var(--ink-2)}
+.nx .sec-st{font-size:12px;font-weight:600;white-space:nowrap;border-radius:4px;padding:3px 10px;background:var(--sunk);color:var(--ink-2)}
 .nx .sec-st.on{background:var(--good-soft);color:var(--good)}
 .nx .sec-st.part{background:var(--accent-soft);color:var(--accent)}
 .nx .sec-st.off,.nx .sec-st.wait{background:var(--warn-soft);color:var(--warn-ink)}

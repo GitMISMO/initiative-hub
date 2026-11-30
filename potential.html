@@ -31,7 +31,7 @@
 <script src="dashboard-data.js?v=b92abd159d"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=Libre+Franklin:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap">
 <style>
   /* Summit HQ's own tokens, as the admin panel wears them. Every colour on the page comes
      from here, so dark mode is a second block rather than a hunt through the rules. */
@@ -47,7 +47,7 @@
     --bad:#B3372C; --bad-soft:#FBE9E7; --scrim:rgba(6,32,47,.55); --input-bg:#FFFFFF;
     --shadow-s:0 1px 2px rgba(15,49,76,.06);
     --shadow:0 1px 2px rgba(15,49,76,.06), 0 10px 26px -18px rgba(15,49,76,.45);
-    --font:"Libre Franklin",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    --font:"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --hq-h:68px; --rail-w:240px; --rail-mini:62px;
     /* The domains keep their own colours (the color tour depends on them). */
     --brand:#2A4DFF; --teal:#0E9488; --gold:#D97706; --rose:#C2255C; --violet:#7C3AED; --fuchsia:#C026D3;
@@ -121,7 +121,7 @@
   .rail nav button[aria-current] svg,.rail nav a[aria-current] svg{opacity:1;stroke:var(--sky)}
   .rail nav button:focus-visible,.rail nav a:focus-visible,.theme-btn:focus-visible,.railhide:focus-visible{outline:2px solid var(--sky);outline-offset:-2px}
   .rail nav .count{margin-left:auto;font-style:normal;font-size:11px;font-weight:600;color:rgba(255,255,255,.6);
-    background:rgba(255,255,255,.1);border-radius:999px;padding:0 7px;line-height:18px}
+    background:rgba(255,255,255,.1);border-radius:4px;padding:0 7px;line-height:18px}
   .rail nav .count:empty{display:none}
   .rail .foot{margin-top:auto;padding:8px 8px 10px;border-top:1px solid rgba(80,164,219,.2);display:flex;flex-direction:column;gap:1px}
   /* narrowed: icons only, the chevron turned round to open it again */
@@ -169,7 +169,7 @@
   .back{font-size:13px;font-weight:600;color:var(--accent);text-decoration:none;white-space:nowrap}
   .back:hover{text-decoration:underline}
   .dom{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--ink-2);border:1px solid var(--line-2);
-    background:var(--surface);border-radius:999px;padding:2px 11px 2px 9px}
+    background:var(--surface);border-radius:4px;padding:2px 11px 2px 9px}
   .dom::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--dom-color,var(--line-3));flex:0 0 auto}
   .dom.tbd{font-style:italic;color:var(--ink-3)} .dom.tbd::before{display:none}
 
@@ -209,9 +209,9 @@
 .upd .ufoot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0 16px}
 .upd .ufoot .muted{font-size:12.5px}
 .upd .uerr{color:#b3372c;font-size:12.5px;font-weight:600}
-.tl-d .earlier{display:inline-block;font-size:10.5px;font-weight:700;color:#7a5413;background:#fbf1de;border-radius:999px;padding:1px 7px;margin-left:6px}
+.tl-d .earlier{display:inline-block;font-size:10.5px;font-weight:700;color:#7a5413;background:#fbf1de;border-radius:4px;padding:1px 7px;margin-left:6px}
 .viewonly{cursor:default;opacity:.85}
-.engpill{font-size:12px;font-weight:600;border-radius:999px;padding:3px 10px;background:var(--sunk);color:var(--ink-2);white-space:nowrap}
+.engpill{font-size:12px;font-weight:600;border-radius:4px;padding:3px 10px;background:var(--sunk);color:var(--ink-2);white-space:nowrap}
 .modal .typehint{font-size:12.5px;color:#7a5413;background:#fbf1de;border:1px solid #ecd3a3;border-radius:6px;padding:8px 10px;margin-top:8px;line-height:1.45}
 /* The date: a calendar that opens from the field (Perry, 5 Nov 2026). Built into the page rather than the browser's
    own picker, so it looks and works the same everywhere, including inside a preview frame. */
@@ -245,7 +245,7 @@
 .pb-row{position:relative;display:flex;align-items:flex-start;justify-content:space-between;gap:20px}
 .pb-eyebrow{display:flex;align-items:center;gap:10px;font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#94C8E9}
 .pband .dom{color:#fff;background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.25);text-transform:none;letter-spacing:0}
-.pband h1{font-family:Archivo,'Libre Franklin',sans-serif;font-size:32px;font-weight:800;letter-spacing:-.02em;margin:8px 0 0;line-height:1.15;color:#fff}
+.pband h1{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:32px;font-weight:800;letter-spacing:-.02em;margin:8px 0 0;line-height:1.15;color:#fff}
 .pband .mast-acts{display:flex;align-items:center;gap:8px;flex:0 0 auto}
 .pband .st{color:#cfe3f1;font-size:12.5px}
 .pband .btn.secondary{background:rgba(255,255,255,.1);color:#fff;border-color:rgba(255,255,255,.3)}
@@ -272,8 +272,8 @@ button.dchip{cursor:pointer} button.dchip:hover{background:rgba(116,191,235,.24)
 .plan{border:1px solid var(--line-2);border-radius:12px;padding:12px 14px;background:var(--surface);margin-bottom:12px;display:grid;grid-template-columns:84px minmax(0,1fr) minmax(0,1fr);gap:14px;align-items:start}
 .plan .plan-h{grid-column:1/-1;font-size:12px;font-weight:700;color:var(--ink-2);margin-bottom:-4px}
 .plan .ring0{width:80px;height:80px;border-radius:50%;display:flex;align-items:center;justify-content:center}
-.plan .ring0 div{width:58px;height:58px;border-radius:50%;background:var(--surface);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font-family:Archivo,sans-serif;font-weight:800;font-size:15px;line-height:1.1}
-.plan .ring0 small{font-family:'Libre Franklin',sans-serif;font-size:9.5px;font-weight:600;color:var(--ink-3)}
+.plan .ring0 div{width:58px;height:58px;border-radius:50%;background:var(--surface);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-weight:800;font-size:15px;line-height:1.1}
+.plan .ring0 small{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:9.5px;font-weight:600;color:var(--ink-3)}
 .plan .h{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;margin-bottom:4px} .plan .h.g{color:#0F8A7E} .plan .h.r{color:#B3372C} .plan .h.t{color:var(--ink-2)}
 .plan em{color:var(--ink-3);font-size:13px} .plan ul{margin:0;padding:0;list-style:none}
 .plan li,.plan .task{display:flex;align-items:flex-start;gap:8px;font-size:13.5px;padding:3px 0}
@@ -298,7 +298,7 @@ button.pchip{cursor:pointer} button.pchip:hover{background:rgba(255,255,255,.12)
 /* the stage track: every stage a button; the one you point at lifts and brightens */
 .pb-stage{position:relative;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-top:18px;max-width:820px}
 .sbtn{all:unset;box-sizing:border-box;display:block;padding:6px 0 4px;border-radius:8px;transition:transform .18s ease}
-.sbtn .seg{height:6px;border-radius:99px;background:rgba(255,255,255,.18);transition:height .18s ease,background .18s ease,box-shadow .18s ease}
+.sbtn .seg{height:6px;border-radius:4px;background:rgba(255,255,255,.18);transition:height .18s ease,background .18s ease,box-shadow .18s ease}
 .sbtn .lab{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:7px;font-size:12px;color:#a9c7dc;transition:color .18s ease}
 .sbtn .go{opacity:0;transform:translateX(-4px);transition:opacity .18s ease,transform .18s ease;font-size:11px;font-weight:700;color:#fff;white-space:nowrap}
 .sbtn.done .seg{background:#74BFEB} .sbtn.cur .seg{background:#fff;box-shadow:0 0 0 3px rgba(116,191,235,.35)} .sbtn.cur .lab{color:#fff;font-weight:700}
@@ -310,7 +310,7 @@ button.sbtn:focus-visible{outline:2px solid #74BFEB;outline-offset:3px}
 .pb-tabs{position:relative;display:flex;gap:10px;margin:18px -26px 0;padding:8px 26px 0;background:rgba(5,22,36,.28);border-top:1px solid rgba(255,255,255,.08);overflow-x:auto}
 .ptab{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:8px;padding:10px 18px 11px;border-radius:11px 11px 0 0;font-size:13.5px;font-weight:600;color:#cfe3f1;white-space:nowrap}
 .ptab:hover{color:#fff} .ptab[aria-selected="true"]{background:var(--paper);color:var(--ink);font-weight:700}
-.ptab .n{font-size:11px;background:rgba(255,255,255,.16);border-radius:999px;padding:0 7px} .ptab[aria-selected="true"] .n{background:var(--sunk)}
+.ptab .n{font-size:11px;background:rgba(255,255,255,.16);border-radius:4px;padding:0 7px} .ptab[aria-selected="true"] .n{background:var(--sunk)}
 .ptab:focus-visible{outline:2px solid #74BFEB;outline-offset:-2px}
 @media (prefers-reduced-motion: reduce){ .sbtn,.sbtn .seg,.sbtn .go{transition:none} }
 /* the Overview tab */
@@ -321,17 +321,17 @@ button.sbtn:focus-visible{outline:2px solid #74BFEB;outline-offset:3px}
 .pfact{display:grid;grid-template-columns:28px 1fr;gap:12px;padding:12px 0;border-bottom:1px solid var(--line-2)}
 .pfact .ic{width:28px;height:28px;border-radius:8px;background:var(--sunk);color:var(--accent);display:flex;align-items:center;justify-content:center}
 .pfact b{display:block;font-size:13.5px} .pfact .fv2{color:var(--ink-2)}
-.ph3{font-family:Archivo,'Libre Franklin',sans-serif;font-size:16px;font-weight:700;margin:22px 0 8px;display:flex;align-items:center;gap:8px}
+.ph3{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:16px;font-weight:700;margin:22px 0 8px;display:flex;align-items:center;gap:8px}
 .pnums{border-top:1px solid var(--line-2);margin:0;padding:0;list-style:none;counter-reset:n}
 .pnums li{counter-increment:n;display:grid;grid-template-columns:28px 1fr;gap:12px;padding:10px 0;border-bottom:1px solid var(--line-2);font-weight:600}
-.pnums li::before{content:counter(n);font-family:Archivo,sans-serif;font-size:17px;color:var(--teal,#0F8A7E);line-height:1.3}
+.pnums li::before{content:counter(n);font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:17px;color:var(--teal,#0F8A7E);line-height:1.3}
 .pcard{background:var(--surface);border:1px solid var(--line-2);border-radius:14px;box-shadow:0 1px 2px rgba(15,49,76,.06),0 10px 26px -18px rgba(15,49,76,.45);padding:16px 18px;margin-bottom:14px}
 .pcard .ct{font-size:13px;font-weight:700;color:var(--ink-2);margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px}
 .linkbtn{all:unset;cursor:pointer;color:var(--accent);font-weight:700;font-size:12.5px} .linkbtn:hover{text-decoration:underline} .linkbtn:focus-visible{outline:2px solid var(--sky,#74BFEB);border-radius:3px}
 .pring-row{display:flex;align-items:center;gap:14px}
 .pring{width:88px;height:88px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;justify-content:center}
-.pring div{width:60px;height:60px;border-radius:50%;background:var(--surface);display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:Archivo,sans-serif;font-size:20px;font-weight:800;line-height:1}
-.pring div small{font-family:'Libre Franklin',sans-serif;font-size:10.5px;font-weight:600;color:var(--ink-3);margin-top:3px}
+.pring div{width:60px;height:60px;border-radius:50%;background:var(--surface);display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:20px;font-weight:800;line-height:1}
+.pring div small{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:10.5px;font-weight:600;color:var(--ink-3);margin-top:3px}
 .ptr{display:grid;grid-template-columns:minmax(0,140px) 1fr 24px;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px;font-weight:600}
 .ptr .bar{height:7px} .ptr .n2{text-align:right;color:var(--ink-2)}
 /* editing in place */
@@ -343,10 +343,10 @@ button.sbtn:focus-visible{outline:2px solid #74BFEB;outline-offset:3px}
 .edbox textarea,.edbox input,.edbox select{width:100%;box-sizing:border-box;font:inherit;font-size:14px;line-height:1.55;border:1px solid var(--accent);border-radius:8px;padding:8px 10px;background:var(--surface);color:var(--ink);box-shadow:0 0 0 3px rgba(116,191,235,.3)}
 .edbox textarea{min-height:96px;resize:vertical}
 .edbox .eact{display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:8px} .edbox .eact .muted{margin-right:auto;font-size:12px}
-.pband .edbox input{font-family:Archivo,'Libre Franklin',sans-serif;font-size:24px;font-weight:800}
+.pband .edbox input{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:24px;font-weight:800}
 /* the Stakeholders & Leadership tab */
 .rost-h{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:12px}
-.rost-h h2{font-family:Archivo,sans-serif;font-size:17px;margin:0} .rost-h p{margin:3px 0 0;color:var(--ink-2);font-size:13px}
+.rost-h h2{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:17px;margin:0} .rost-h p{margin:3px 0 0;color:var(--ink-2);font-size:13px}
 .rost-h .tools{display:flex;gap:8px} .rost-h .tools input{width:220px}
 .rlist{border:1px solid var(--line-2);border-radius:12px;overflow:hidden;background:var(--surface)}
 .lr{border-bottom:1px solid var(--line)} .lr:last-child{border-bottom:0}
@@ -355,11 +355,11 @@ button.sbtn:focus-visible{outline:2px solid #74BFEB;outline-offset:3px}
 .lrs .chev svg{flex:0 0 auto;color:var(--ink-2);transition:transform .2s ease} .lr.open .lrs .chev svg{transform:rotate(90deg)}
 .lrs .chev:focus-visible{outline:2px solid var(--sky,#74BFEB);outline-offset:2px}
 .lrs .ct2{font-weight:500;color:var(--ink-3);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.lrs .flag{font-size:11px;font-weight:700;color:#B3372C;background:#FBE9E7;border-radius:999px;padding:1px 8px;flex:0 0 auto}
-.lrs select.eng{font:inherit;font-size:12px;font-weight:700;border-radius:999px;border:0;padding:5px 10px;min-width:140px;cursor:pointer}
+.lrs .flag{font-size:11px;font-weight:700;color:#B3372C;background:#FBE9E7;border-radius:4px;padding:1px 8px;flex:0 0 auto}
+.lrs select.eng{font:inherit;font-size:12px;font-weight:700;border-radius:4px;border:0;padding:5px 10px;min-width:140px;cursor:pointer}
 .eng.committed{background:#E3F3EC;color:#0b5c44} .eng.interested{background:#FBF4D9;color:#7a5f0a} .eng.contacted{background:#FBE8D7;color:#8a4a0a}
 .eng.not-contacted{background:#EEF1F5;color:#4c5868} .eng.declined{background:#FBE4EC;color:#8a1d45}
-span.eng{font-size:12px;font-weight:700;border-radius:999px;padding:4px 12px;white-space:nowrap}
+span.eng{font-size:12px;font-weight:700;border-radius:4px;padding:4px 12px;white-space:nowrap}
 .lr.open{background:var(--paper)} .lrb{padding:2px 14px 16px 38px;display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .subc{background:var(--surface);border:1px solid var(--line-2);border-radius:12px;padding:12px 14px;min-width:0}
 .subc .h{font-size:11px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;display:flex;align-items:center;gap:6px;margin-bottom:8px}
@@ -377,8 +377,8 @@ span.eng{font-size:12px;font-weight:700;border-radius:999px;padding:4px 12px;whi
 .lgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .lcard{border:1px solid var(--line-2);border-radius:12px;padding:12px 14px;background:var(--surface);position:relative;min-width:0}
 .lcard b{display:block;font-size:14.5px;padding-right:22px} .lcard span{display:block;font-size:12.5px;color:var(--ink-2)}
-.lcard select{margin-top:8px;font:inherit;font-size:12px;font-weight:700;border:1px solid var(--line-3);border-radius:999px;padding:3px 10px;background:var(--sunk);color:var(--ink)}
-.lcard .role{display:inline-block;margin-top:8px;font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px;background:var(--sunk)}
+.lcard select{margin-top:8px;font:inherit;font-size:12px;font-weight:700;border:1px solid var(--line-3);border-radius:4px;padding:3px 10px;background:var(--sunk);color:var(--ink)}
+.lcard .role{display:inline-block;margin-top:8px;font-size:12px;font-weight:700;border-radius:4px;padding:3px 10px;background:var(--sunk)}
 .lcard .x{position:absolute;top:8px;right:8px}
 .lcard.add{border-style:dashed;display:flex;align-items:center;justify-content:center;color:var(--accent);font-weight:700;min-height:84px;cursor:pointer;font:inherit;font-weight:700}
 .lform{display:grid;grid-template-columns:1fr 1fr 1fr 180px auto auto;gap:8px;margin-top:12px}
@@ -386,7 +386,7 @@ span.eng{font-size:12px;font-weight:700;border-radius:999px;padding:4px 12px;whi
 .scrim{position:fixed;inset:0;z-index:60;background:rgba(6,32,47,.45);display:flex;align-items:flex-start;justify-content:center;padding:120px 16px 16px}
 .scrim[hidden]{display:none}
 .smodal{width:min(520px,100%);background:var(--surface);color:var(--ink);border-radius:16px;box-shadow:0 24px 60px -20px rgba(6,32,47,.6);padding:22px 24px}
-.smodal h3{font-family:Archivo,sans-serif;font-size:19px;margin:0 0 10px}
+.smodal h3{font-family:'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;font-size:19px;margin:0 0 10px}
 .fromto{display:flex;align-items:center;gap:10px;background:var(--paper);border-radius:10px;padding:10px 12px;font-size:13.5px;font-weight:700}
 .fromto .a{color:var(--ink-3)} .fromto svg{color:#0F8A7E}
 .smodal p{margin:12px 0 0;color:var(--ink-2);font-size:13.5px}
@@ -428,7 +428,7 @@ span.eng{font-size:12px;font-weight:700;border-radius:999px;padding:4px 12px;whi
   .av{width:32px;height:32px;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:12.5px;
     display:flex;align-items:center;justify-content:center;flex:0 0 auto}
   .linfo{flex:1;min-width:0} .lname{font-weight:700} .lmeta{font-size:12.5px;color:var(--ink-3)}
-  select.rtag{font-size:12px;font-weight:600;color:var(--accent);background:var(--accent-soft);border-color:transparent;padding:4px 10px;border-radius:999px;flex:0 0 auto}
+  select.rtag{font-size:12px;font-weight:600;color:var(--accent);background:var(--accent-soft);border-color:transparent;padding:4px 10px;border-radius:4px;flex:0 0 auto}
   .lead-add{margin-bottom:0;flex-wrap:wrap} .lead-add input{flex:1 1 150px} .lead-add select{flex:1 1 200px}
   .add{color:var(--accent);font-weight:600;font-size:13px;cursor:pointer;display:inline-block}
   .add:hover{text-decoration:underline}

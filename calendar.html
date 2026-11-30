@@ -16,7 +16,7 @@
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap">
 <style>
   /* Summit HQ's own tokens, as the admin panel wears them. Every colour on the page comes
      from here, so dark mode is a second block rather than a hunt through the rules. */
@@ -31,7 +31,7 @@
     --btn:#0f314c; --btn-ink:#FFFFFF;
     --shadow-s:0 1px 2px rgba(15,49,76,.06);
     --shadow:0 1px 2px rgba(15,49,76,.06), 0 10px 26px -18px rgba(15,49,76,.45);
-    --font:"Libre Franklin",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    --font:"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     --hq-h:68px; --rail-w:240px; --rail-mini:62px;
     /* the calendar's own */
     --other-bg:#F6FAFD; --today-dot:#2C74A6; --today-dot-ink:#FFFFFF;
@@ -105,7 +105,7 @@
   .rail nav button[aria-current] svg,.rail nav a[aria-current] svg{opacity:1;stroke:var(--sky)}
   .rail nav button:focus-visible,.rail nav a:focus-visible,.theme-btn:focus-visible,.railhide:focus-visible{outline:2px solid var(--sky);outline-offset:-2px}
   .rail nav .count{margin-left:auto;font-style:normal;font-size:11px;font-weight:600;color:rgba(255,255,255,.6);
-    background:rgba(255,255,255,.1);border-radius:999px;padding:0 7px;line-height:18px}
+    background:rgba(255,255,255,.1);border-radius:4px;padding:0 7px;line-height:18px}
   .rail nav .count:empty{display:none}
   .rail .foot{margin-top:auto;padding:8px 8px 10px;border-top:1px solid rgba(80,164,219,.2);display:flex;flex-direction:column;gap:1px}
   /* narrowed: icons only, the chevron turned round to open it again */
@@ -151,14 +151,14 @@
     font:inherit;color:inherit;cursor:pointer;text-align:left}
   .wgf-exp .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .wgf .count{margin-left:auto;font-style:normal;font-size:11px;font-weight:600;color:rgba(255,255,255,.6);
-    background:rgba(255,255,255,.1);border-radius:999px;padding:0 7px;line-height:18px;flex:0 0 auto}
+    background:rgba(255,255,255,.1);border-radius:4px;padding:0 7px;line-height:18px;flex:0 0 auto}
   .wgf-exp svg{width:13px;height:13px;flex:0 0 auto;opacity:.55;transition:transform .15s ease}
   .wgf-exp[aria-expanded="true"] svg{transform:rotate(90deg);opacity:.85}
   .wgf-items{display:flex;flex-direction:column;padding:0 0 4px 22px}
   .wgf-item{display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:6px;font-size:12px;color:rgba(255,255,255,.72);cursor:pointer;min-width:0}
   .wgf-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .wgf-hold{margin-left:auto;flex:0 0 auto;font-style:normal;font-size:10px;color:rgba(255,255,255,.55);border:1px solid rgba(255,255,255,.25);
-    border-radius:999px;padding:0 6px;line-height:15px}
+    border-radius:4px;padding:0 6px;line-height:15px}
   .wgf-none{font-size:12px;color:rgba(255,255,255,.55);padding:6px 10px}
   .wgf input:focus-visible,.wgf-exp:focus-visible,.railgrp-h button:focus-visible{outline:2px solid var(--sky);outline-offset:1px}
   html.railmini .railgrp{display:none}

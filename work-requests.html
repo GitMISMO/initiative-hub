@@ -14,7 +14,7 @@
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=IBM+Plex+Mono:wght@500&family=Libre+Franklin:wght@400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap">
 <style>
 
   :root{
@@ -27,8 +27,8 @@
     --btn:#0f314c; --btn-ink:#FFFFFF; --input-bg:#FFFFFF; --scrim:rgba(6,32,47,.55);
     --shadow-s:0 1px 2px rgba(15,49,76,.06);
     --shadow:0 1px 2px rgba(15,49,76,.06), 0 10px 26px -18px rgba(15,49,76,.45);
-    --font:"Libre Franklin",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-    --display:"Archivo","Libre Franklin",-apple-system,sans-serif; --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+    --font:"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --display:"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; --mono:"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     /* the brand guide: Deep Circuit, Pixel Stream, Signal Grey */
     --dc:#0F314C; --ps:#50A4DB; --sg:#4B4B4B; --sg-50:#A0A09E; --backdrop:#E3E9EE; --page:#FFFFFF;
     --hq-h:68px; --rail-w:240px;
@@ -79,7 +79,7 @@
   .rail nav button:hover,.rail nav a:hover,.theme-btn:hover{color:#fff;background:rgba(255,255,255,.09)}
   .rail nav button[aria-current],.rail nav a[aria-current]{color:#fff;font-weight:600;background:var(--navy-mid);box-shadow:inset 3px 0 0 var(--sky)}
   .rail nav button[aria-current] svg{opacity:1;stroke:var(--sky)}
-  .rail .count{margin-left:auto;font-style:normal;font-size:11px;font-weight:600;color:rgba(255,255,255,.6);background:rgba(255,255,255,.1);border-radius:999px;padding:0 7px;line-height:18px}
+  .rail .count{margin-left:auto;font-style:normal;font-size:11px;font-weight:600;color:rgba(255,255,255,.6);background:rgba(255,255,255,.1);border-radius:4px;padding:0 7px;line-height:18px}
   .rail .count.hot{background:var(--sky);color:#0f314c}
   .rail .foot{margin-top:auto;padding:8px 8px 10px;border-top:1px solid rgba(80,164,219,.2)}
   .rail :focus-visible{outline:2px solid var(--sky);outline-offset:-2px}
@@ -149,7 +149,7 @@
   /* All Work Requests, a tab for each step (Perry, 28 Oct 2026; design B) */
   .stages{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:14px}
   .st{border:1px solid var(--line-2);background:var(--surface);border-radius:6px;padding:8px 14px;display:flex;flex-direction:column;gap:1px;text-align:left;cursor:pointer;color:var(--ink);min-width:140px}
-  .st:hover{border-color:var(--line-3)} .st small{font-family:var(--mono);font-size:11px;color:var(--ink-3)}
+  .st:hover{border-color:var(--line-3)} .st small{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:11px;color:var(--ink-3)}
   .st b{font-size:14px;display:flex;gap:8px;align-items:baseline} .st b span{font-weight:500;color:var(--ink-3);font-size:13px}
   .st[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--paper)} .st[aria-pressed="true"] small,.st[aria-pressed="true"] b span{color:inherit;opacity:.8}
   .st.zero:not([aria-pressed="true"]){background:var(--sunk)}
@@ -165,12 +165,12 @@
   .wl-head[aria-expanded="true"] .ib-chev{transform:rotate(90deg);color:var(--accent)}
   .wl-head b{font-size:14.5px;overflow:hidden;text-overflow:ellipsis} .wl-head .chip{justify-self:start}
   .wl-p,.wl-d{color:var(--ink-2);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .wl-wr{font-family:var(--mono);font-size:12.5px;font-weight:500;white-space:nowrap} .wl-wr.next{color:var(--ink-3);font-family:var(--font);font-weight:500}
+  .wl-wr{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:12.5px;font-weight:500;white-space:nowrap} .wl-wr.next{color:var(--ink-3);font-family:var(--font);font-weight:500}
   .card.ib.wl.on{border-left:4px solid var(--sky)} .card.ib.wl.on .wl-top{border-bottom:1px solid var(--line);background:var(--sunk)} .card.ib.wl.on .wl-head{border-bottom:0}
   .btn.ic{padding:7px;margin-right:12px;justify-content:center} svg.dl{width:15px;height:15px;flex:0 0 auto}
   .wl-step{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
   .wl-f label,.wl-lbl,.side .wl-f label{display:block;font-size:13px;font-weight:700;margin:0 0 6px;color:var(--ink)}
-  .wl-wrbox{font-family:var(--mono);font-size:14px;font-weight:500;border:1px solid var(--line-2);background:var(--sunk);border-radius:5px;padding:8px 10px}
+  .wl-wrbox{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:14px;font-weight:500;border:1px solid var(--line-2);background:var(--sunk);border-radius:5px;padding:8px 10px}
   .wl-hint{display:block;font-size:12.5px;color:var(--ink-3);margin:5px 0 0} .wl-why{font-size:12.5px;color:var(--ink-3)}
   .wl-note{border-radius:6px;padding:10px 12px;font-size:13px;line-height:1.45;margin-top:8px} .wl-note small{opacity:.85}
   .wl-note.warn{background:var(--warn-soft);color:var(--warn-ink)} .wl-note.bad{background:var(--bad-soft);color:var(--bad)}
@@ -305,7 +305,7 @@
 
   /* ═══════════ The Work Request document (MISMO brand guide) ═══════════
      A white page on a grey backdrop, as in the Sponsorship Prospectus: the MISMO mark and a
-     running header, numbered sections, an Archivo headline, Pixel Stream dotted dividers.
+     running header, numbered sections, an IBM Plex Sans headline, Pixel Stream dotted dividers.
      The same page is what a finished request prints as. */
   #view-wizard{background:var(--backdrop);margin:-22px -24px -60px;padding:0 24px 60px;min-height:calc(100vh - var(--hq-h))}
   .strip{position:sticky;top:calc(var(--hq-h) + env(safe-area-inset-top,0px));z-index:10;margin:0 -24px 22px;padding:10px 24px;
@@ -321,10 +321,10 @@
     padding:34px 52px 26px;border-radius:2px}
   .dochead{display:flex;justify-content:space-between;align-items:center;gap:14px;padding-bottom:26px}
   .dochead svg{height:17px;width:auto}
-  .dochead .run{font-family:var(--mono);font-size:11.5px;color:var(--sg-50);letter-spacing:.04em}
+  .dochead .run{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:11.5px;color:var(--sg-50);letter-spacing:.04em}
   .tag{display:inline-flex;align-items:center;gap:9px}
-  .tag b{font-family:var(--mono);font-weight:500;font-size:11.5px;background:var(--dc);color:var(--page);border-radius:3px;padding:2px 7px;line-height:17px}
-  .tag span{font-family:var(--mono);font-size:12px;color:var(--ps);letter-spacing:.03em}
+  .tag b{font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:500;font-size:11.5px;background:var(--dc);color:var(--page);border-radius:3px;padding:2px 7px;line-height:17px}
+  .tag span{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:12px;color:var(--ps);letter-spacing:.03em}
   .cover h1{font-family:var(--display);font-weight:800;letter-spacing:-.02em;font-size:clamp(26px,3.4vw,38px);line-height:1.08;margin:12px 0 8px;color:var(--dc)}
   .cover h1.placeholder{color:var(--sg-50)}
   .cover .lead{color:var(--ink-2);font-size:14.5px;max-width:62ch;margin:0}
@@ -339,7 +339,7 @@
   .dsec .edit{margin-left:auto}
   .dsec.later{opacity:.5}
   .dsec.later h2,.dsec.skip h2{font-size:17px}
-  .dsec .state{font-family:var(--mono);font-size:11px;letter-spacing:.03em;border-radius:3px;padding:1px 7px;border:1px solid var(--line-2);color:var(--sg-50)}
+  .dsec .state{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:11px;letter-spacing:.03em;border-radius:3px;padding:1px 7px;border:1px solid var(--line-2);color:var(--sg-50)}
   .dsec.done .state{border-color:transparent;background:var(--good-soft);color:var(--good)}
   .dsec.now .state{border-color:transparent;background:var(--ps);color:#0F314C}
   .dsec.skip .state{border-style:dashed}
@@ -362,7 +362,7 @@
   .finish h2{font-family:var(--display);font-weight:700;font-size:20px;margin:0 0 4px;color:var(--dc)}
   .finish p{margin:0;color:var(--ink-2);font-size:13.5px}
   .finish .acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;align-items:center}
-  .docfoot{display:flex;justify-content:space-between;margin-top:36px;padding-top:14px;border-top:1px solid var(--line);font-family:var(--mono);font-size:11px;color:var(--sg-50)}
+  .docfoot{display:flex;justify-content:space-between;margin-top:36px;padding-top:14px;border-top:1px solid var(--line);font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:11px;color:var(--sg-50)}
   /* drafts, on the Intake page */
   .drafts{margin-bottom:18px}
   .drafts h2{font-size:15px;margin:0 0 8px}
@@ -469,7 +469,7 @@
   .tile:focus-within{outline:2px solid var(--sky);outline-offset:2px}
   .tile b{display:block;font-size:14px;font-weight:700;color:var(--ink)}
   .tile small{display:block;font-size:12.5px;color:var(--ink-2);margin-top:3px;line-height:1.45}
-  .tile .kw{display:inline-block;margin-top:6px;font-family:var(--mono);font-size:10.5px;color:var(--ps)}
+  .tile .kw{display:inline-block;margin-top:6px;font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:10.5px;color:var(--ps)}
   .tile.wide{grid-column:1 / -1}
   .views{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px 14px 50px}
   .views button{border:1px solid var(--line-2);background:var(--page);border-radius:4px;padding:5px 12px;font-size:12.5px;font-weight:600;color:var(--ink-2);cursor:pointer}
@@ -525,13 +525,13 @@
   .tl::before{content:'';position:absolute;left:14px;top:8px;bottom:20px;width:2px;background:linear-gradient(var(--ps) 0 var(--tl-pct), var(--line-2) var(--tl-pct) 100%)}
   .tl-item{display:grid;grid-template-columns:30px minmax(0,1fr);gap:20px;padding-bottom:24px;scroll-margin-top:calc(var(--hq-h) + 20px)}
   .tl-item.later,.tl-item.skip{padding-bottom:14px}
-  .tl-node{position:relative;z-index:1;width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:11.5px;
+  .tl-node{position:relative;z-index:1;width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:11.5px;
     background:var(--paper);border:2px solid var(--line-3);color:var(--ink-3)}
   .tl-item.done .tl-node{background:var(--ps);border-color:var(--ps);color:#0F314C}
   .tl-item.now .tl-node{width:38px;height:38px;margin-left:-4px;background:var(--dc);border-color:var(--dc);color:var(--page);font-size:13px;box-shadow:0 0 0 5px var(--accent-soft)}
   .tl-item.skip .tl-node{border-style:dashed}
   .tl-head{display:flex;align-items:center;gap:10px;min-height:30px;flex-wrap:wrap}
-  .tl-num{font-family:var(--mono);font-size:11.5px;color:var(--ps)}
+  .tl-num{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:11.5px;color:var(--ps)}
   .tl-head h2{margin:0;font-family:var(--display);font-weight:700;font-size:17px;color:var(--ink)}
   .tl-item.now .tl-head h2{font-size:21px}
   .tl-item.later .tl-head h2,.tl-item.skip .tl-head h2{font-weight:600;color:var(--ink-3);opacity:.75}

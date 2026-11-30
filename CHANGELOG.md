@@ -2,6 +2,7 @@
 
 One line per change people would notice, newest first.
 
+- 2026-11-30: The standard MISMO look on every page: IBM Plex Sans everywhere (no Libre Franklin, Archivo or monospace; figures line up with tabular numbers) and squared-off corners on buttons, tabs, tags and filters instead of pill shapes (CN-008).
 - 2026-11-30: When GitHub's hourly limit is reached, a save waits and goes through once GitHub resets instead of failing (Work Requests), or says plainly to save again in a few minutes (dashboards and overviews); Work Requests reads every 2 minutes instead of every 30 seconds, the Ideas Inbox every 15 (CN-014).
 - 2026-11-30: Automatic checks on every change in GitHub (scripts, page structure, no keys, the Back button); the home page tells Team HQ its description and color; dashboards say "organization" (CN-008).
 - 2026-11-30: The browser's Back button goes to the last page you were on (the home page and People & Access menus) and closes an open panel or pop-up first: a person open in People, the passcode box, the Potential page's pop-up and date pickers, and a dashboard's meeting calendar (CN-033).

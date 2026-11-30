@@ -928,10 +928,7 @@ the dashboards scrolled sideways on a phone; and `avm-testing-dashboard.html` sa
 
 ## Reviewing designs
 
-**Initiative Hub pages keep Libre Franklin.** As each Hub page moves to the Summit HQ look
-(navy masthead, Sections sidebar, Summit HQ's colours), it uses Libre Franklin rather than
-Summit HQ's IBM Plex Sans: Perry's choice, 29 Sept, starting with `index.html`. Load it from
-Google Fonts at 400, 500, 600 and 700. Every Hub page, the admin panel included, now does.
+**Initiative Hub pages use IBM Plex Sans (Perry, 30 Nov 2026, CN-008), the MISMO build standard,** with no monospace (figures use `font-variant-numeric: tabular-nums`) and no pill shapes: buttons, tabs, tags, chips and filters have 4px corners; circles, bars and switches keep theirs. (Libre Franklin and Archivo, Perry's choice from 29 Sept, were retired that day.)
 
 **Always show a design in BOTH themes, side by side, in the same file.** Not a toggle —
 two panes. A toggle only ever shows one at a time, and the reviewer sees whichever their
