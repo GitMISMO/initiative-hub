@@ -31,6 +31,7 @@ const ok = (c, m) => { if (!c) fails.push(m); };
 async function page() {
   const pg = await b.newPage({ viewport: { width: 1300, height: 860 } });
   pg.on('pageerror', e => { if (!/ResourcesSession|MismoStore|is not a function|Cannot read properties of undefined/.test(e.message)) errors.push(e.message); });
+  pg.on('console', m => { if (/Content Security Policy|Refused to/.test(m.text())) errors.push('safety list refused: ' + m.text().slice(0, 160)); });
   await pg.route(/lambda-url|api\.github\.com|fonts\.g/, r => r.fulfill({ status: 404, body: '{}' }));
   return pg;
 }

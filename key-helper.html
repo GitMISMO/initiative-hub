@@ -2,6 +2,9 @@
 <html lang="en" data-rs-gate>
 <head>
 <meta charset="utf-8">
+<!-- The page safety list (BUILD-STANDARDS.md, CN-008): where this page may load code, styles, fonts and frames from,
+     and where it may send data. Anywhere else is refused by the browser. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://resources.mismo.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://resources.mismo.org https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws https://api.github.com; frame-src https://www.youtube-nocookie.com https://www.youtube.com; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
 <link rel="icon" type="image/png" sizes="48x48" href="https://resources.mismo.org/assets/favicon-48x48.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="/assets/session.js"></script>
