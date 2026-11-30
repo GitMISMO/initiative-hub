@@ -541,6 +541,7 @@ a.logoplate:hover,a.logoplate:focus-visible{transform:scale(1.06)}
   #view-people .plist .panel2 .ph .av2,#view-people .plist .panel2 .ph .pn b,#view-people .plist .panel2 .ph .pn small:not(.lastin){display:none}
 }
 .ver{display:block;padding:8px 12px 2px;font-size:11px;line-height:1.3;color:rgba(255,255,255,.62);font-variant-numeric:tabular-nums}@media(max-width:860px){.ver{display:none}}
+.arch{border-top:1px solid var(--line-2,#d5e2ed);padding:12px 14px;display:flex;flex-direction:column;gap:8px}.arch-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.arch-h i{font-style:normal;font-size:11.5px;font-weight:600;padding:0 7px;border-radius:4px;background:rgba(116,191,235,.18)}.arch-h span{font-size:12.5px;opacity:.78}.arch-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line-2,#d5e2ed);border-radius:6px}.arch-row .pn{display:flex;flex-direction:column;min-width:0}.arch-row .pn small{opacity:.78}.arch-row .btn{margin-left:auto}
 </style>
 <script src="version-stamp.js" defer></script>
 </head>
@@ -1132,7 +1133,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
           expCell('data-acc-exp', email, p.expires, `Access for ${p.name} expires`) +
           `<div class="acts"><button class="btn sm" type="button" data-acc-manage="${esc(email)}" aria-expanded="${open}">${open ? 'Close' : 'Manage'}</button>` +
             `<button class="btn sm" type="button" data-acc-reset="${esc(email)}">Reset password</button>` +
-            `<button class="btn sm danger" type="button" data-acc-remove="${esc(email)}"${p.platformAdmin ? ' disabled title="Administrators are removed in the repository"' : ''}>Remove</button></div>` +
+            `<button class="btn sm danger" type="button" data-acc-remove="${esc(email)}"${p.platformAdmin ? ' disabled title="Administrators are archived in the repository"' : ''}>Archive</button></div>` +
           '</div>' + (open ? drawerFor(email, p) : '');
       };
     const head = g => `<div class="lh"><span>${g.key === 'processes' ? 'Account' : 'Person'}</span><span>Access</span><span>Expires</span><span></span></div>`;
@@ -1239,10 +1240,12 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     const rm = e.target.closest('[data-acc-remove]');
     if (rm) {
       const email = rm.dataset.accRemove;
-      if (confirm(`Remove ${acc.people[email].name}? They lose access to every tool within about a minute of saving.`)) {
-        delete acc.people[email]; if (openDrawer === email) openDrawer = null; markAcc();
+      if (confirm(`Archive ${acc.people[email].name}? Once you save, they can\u2019t sign in to any tool. Their access is kept, so you can bring them back any time from Archived.`)) {
+        acc.people[email].expires = new Date().toISOString().slice(0, 10); if (openDrawer === email) openDrawer = null; markAcc();
       }
     }
+    const back = e.target.closest('[data-acc-restore]');
+    if (back && acc.people[back.dataset.accRestore]) { delete acc.people[back.dataset.accRestore].expires; openDrawer = back.dataset.accRestore; markAcc(); }
   };
   $('accList').addEventListener('click', accClick); $('toolList').addEventListener('click', accClick);
   addPanel('accAddOpen', 'accAddCard', 'accAddCancel', 'accName');
@@ -1693,7 +1696,11 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     if (view === 'security') renderSecurity();   /* the account list has arrived: Security's live states can show */
     if (!acc) return;
     if (acc.pending === undefined) acc.pending = !!acc.dirty;   /* the first draw after loading: what loading itself changed */
-    const all = Object.entries(acc.people).sort((a, b) => byLast(a[1].name, b[1].name));
+    /* Archived (CN-008): an account whose expiry date has passed can't sign in anywhere (the relay refuses it) but keeps
+       its access, so Archive sets today's date and Bring Back clears it. Nothing is deleted. */
+    const everyone = Object.entries(acc.people).sort((a, b) => byLast(a[1].name, b[1].name));
+    const archived = everyone.filter(([, p]) => isArchived(p)), all = everyone.filter(([, p]) => !isArchived(p));
+    if (openDrawer && acc.people[openDrawer] && isArchived(acc.people[openDrawer])) openDrawer = null;
     $('nPeople').textContent = all.length; if ($('nTools')) $('nTools').textContent = TOOLS.length;
     const counts = {}; all.forEach(([e]) => { counts[groupOf(e)] = (counts[groupOf(e)] || 0) + 1; });
     const rows = all.filter(([e, p]) => matches(p.name, e) && (secFilter === 'all' || groupOf(e) === secFilter) && (flagFilter !== 'locked' || isLocked(e)) && (flagFilter !== 'expiring' || expiryNote(p.expires).soon));
@@ -1715,19 +1722,23 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     const pager = phone && rows.length > PPL_PER ? `<div class="ppl-pager"><button type="button" class="btn" data-ppl-page="-1"${pplPage === 0 ? ' disabled' : ''}>Previous</button><span>${pplPage * PPL_PER + 1}\u2013${Math.min(rows.length, pplPage * PPL_PER + PPL_PER)} of ${rows.length}</span><button type="button" class="btn" data-ppl-page="1"${pplPage >= pages - 1 ? ' disabled' : ''}>Next</button></div>` : '';
     const panel = openDrawer && acc.people[openDrawer] ? drawerFor(openDrawer, acc.people[openDrawer]) : '<div class="panel2 empty2">Select a person to see what they can open.</div>';
     const head = '<div class="phead"><span></span><span>Name</span><span>Section</span><span>Access</span><span></span></div>';
-    $('accList').innerHTML = phone ? `<div class="card2 plist">${list}</div>${pager}` : `<div class="card2 plist">${head}${list}</div>${panel}`;
+    const arch = archived.length ? `<div class="arch"><div class="arch-h"><b>Archived</b><i>${archived.length}</i><span>Can\u2019t sign in. Bring someone back any time; their access is kept.</span></div>` +
+      archived.filter(([e, p]) => matches(p.name, e)).map(([e, p]) => `<div class="arch-row"><span class="pn"><b>${esc(p.name)}</b><small>${esc(e)} \u00b7 since ${esc(archDate(p.expires))}</small></span><button type="button" class="btn sm" data-acc-restore="${esc(e)}">Bring Back</button></div>`).join('') + '</div>' : '';
+    $('accList').innerHTML = phone ? `<div class="card2 plist">${list}${arch}</div>${pager}` : `<div class="card2 plist">${head}${list}${arch}</div>${panel}`;
     if ($('pplQ') && document.activeElement !== $('pplQ') && $('pplQ').value !== ($('railQ') ? $('railQ').value : '')) $('pplQ').value = $('railQ') ? $('railQ').value : '';
-    $('accSub').textContent = `${all.length} accounts. Changes take effect within about a minute, and nobody is signed out.`;
+    $('accSub').textContent = `${all.length} accounts${archived.length ? `, ${archived.length} archived` : ''}. Changes take effect within about a minute, and nobody is signed out. Nothing is deleted: an account is archived and can be brought back.`;
     $('accSave').disabled = !acc.dirty; document.querySelectorAll('[data-acc-save]').forEach(b => { b.disabled = !acc.dirty; });
     syncSaveBar();
     if (view === 'tools') renderTools();   /* the list arrived while Tools was showing */
   }
+  const isArchived = p => !!p.expires && Date.parse(p.expires) <= Date.now();
+  const archDate = d => { const t = Date.parse(String(d).slice(0, 10) + 'T12:00:00Z'); return Number.isFinite(t) ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : String(d); };
   function drawerFor(email, p){
     const a = p.access || {};
     const menu = `<details class="menu"><summary class="btn sm" aria-label="More actions">\u22ef</summary><div class="menu-list">
       <button type="button" data-acc-viewas="${esc(email)}"${p.platformAdmin ? ' disabled title="An administrator can\u2019t be viewed as"' : ' title="See the site as they do: read-only, 30 minutes, recorded in Activity"'}>View as ${esc(p.name.split(' ')[0])}</button>
       <button type="button" data-acc-reset="${esc(email)}">${acc.selfService ? 'Send reset link' : 'Reset password'}</button>
-      <button type="button" class="danger" data-acc-remove="${esc(email)}"${p.platformAdmin ? ' disabled title="Administrators are removed in the repository"' : ''}>Remove account</button></div></details>`;
+      <button type="button" class="danger" data-acc-remove="${esc(email)}"${p.platformAdmin ? ' disabled title="Administrators are archived in the repository"' : ''}>Archive account</button></div></details>`;
     const section = acc.groups ? '<span class="seg" role="group" aria-label="Section">' + PEOPLE_GROUPS.map(g => {
         const lockedG = !storable('facilitator') && (listedFacilitator(email) || g.key === 'facilitators');
         return `<button type="button" aria-pressed="${groupOf(email) === g.key}" data-acc-group="${esc(email)}" data-group="${g.stored}"${lockedG ? ' disabled title="Facilitators get their own section with the next relay update"' : ''}>${esc(g.one || g.label)}</button>`; }).join('') + '</span>'
@@ -1776,7 +1787,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
        renderAccess redraws this page when the list lands (Perry, 7 Oct 2026). */
     if (!acc) { const why = $('accUnavailable') && !$('accUnavailable').hidden ? $('accUnavailable').innerHTML : 'Loading the account list\u2026';
       $('toolList').innerHTML = `<div class="nx-empty">${why}</div>`; return; }
-    const people = Object.entries(acc.people).sort((a, b) => byLast(a[1].name, b[1].name));
+    const people = Object.entries(acc.people).filter(([, p]) => !isArchived(p)).sort((a, b) => byLast(a[1].name, b[1].name));   /* archived accounts open nothing */
     const who = (keys, lv) => people.filter(([, p]) => !p.platformAdmin && keys.some(k => levelOf((p.access || {})[k]) === lv)).map(([e, p]) => ({ email: e, name: p.name }));
     /* A face shows its name on hover or focus; +N lists the rest without opening the card (Perry, 7 Oct 2026). */
     const stack = (ps, id) => ps.length ? `<span class="stack">${ps.slice(0, 6).map(p => `<span class="avt" tabindex="0" data-name="${esc(p.name)}" aria-label="${esc(p.name)}">${avh(p.name, 24)}</span>`).join('')}` +
