@@ -26,6 +26,7 @@
   } catch (e) {}
 </script>
 <script src="/assets/session.js"></script>
+<script src="/assets/back.js"></script>
 <script src="hub-gate.js"></script>
 <script src="dashboard-data.js?v=6a91d1367f"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1120,6 +1121,13 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
       onYes: v => { rec.facilitator = v.sel; setDirty(true); render(); } });
   }
   $('stageNo').addEventListener('click', closeModal);
+  /* Back (CN-033): this page is one screen, so Back only closes what is open on it: the pop-up first
+     registered (bottom layer), then the date pickers that open over the page or the pop-up. */
+  if (window.MismoBack) {
+    MismoBack.pages({ current: () => 'potential', go: () => {} });
+    MismoBack.layer({ isOpen: () => !$('stageScrim').hidden, close: closeModal });
+    [updCal, dlCal, stCal].forEach(c => MismoBack.layer({ isOpen: () => c.isOpen(), close: () => c.close(true) }));
+  }
   $('stageScrim').addEventListener('click', e => { if (e.target === $('stageScrim')) closeModal(); });
   $('stageScrim').addEventListener('keydown', e => {
     if (e.key === 'Escape') { e.preventDefault(); closeModal(); return; }

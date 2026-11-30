@@ -1,6 +1,7 @@
 <!doctype html><html lang="en" data-rs-gate><head><meta charset="utf-8">
 <link rel="icon" type="image/png" sizes="48x48" href="https://resources.mismo.org/assets/favicon-48x48.png"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Loan Boarding Data Segment (LBDS) — Overview</title>
 <script src="/assets/session.js"></script>
+<script src="/assets/back.js"></script>
 <script src="hub-gate.js"></script>
 <script src="dashboard-data.js?v=6a91d1367f"></script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700;800&family=IBM+Plex+Mono:wght@500&family=Libre+Franklin:wght@400;500;600;700;800&display=swap">
@@ -1000,4 +1001,15 @@ renderAll();
 /* Saved data that arrives after start-up (the live Hub reads its data file over the network) */
 window.__ovReload = () => { S = load(); renderAll(); renderAdoption(ENV.roster()); };
 })();
-</script></body></html>
+</script><script>
+/* Back (CN-033): a dashboard is one screen, so Back only closes the meeting calendar when it is open,
+   the same way its Escape does. */
+if (window.MismoBack) {
+  MismoBack.pages({ current: function () { return 'dashboard'; }, go: function () {} });
+  MismoBack.layer({
+    isOpen: function () { var p = document.getElementById('mPop'); return !!p && !p.hidden; },
+    close: function () { var p = document.getElementById('mPop'), b = document.getElementById('mCal'); if (p) p.hidden = true; if (b) { b.setAttribute('aria-expanded', 'false'); b.focus(); } }
+  });
+}
+</script>
+</body></html>

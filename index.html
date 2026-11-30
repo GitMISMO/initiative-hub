@@ -344,6 +344,7 @@ dialog.lb-dlg::backdrop{background:rgba(6,32,47,.45)}
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 </style>
   <script src="/assets/session.js"></script>
+<script src="/assets/back.js"></script>
 <script src="hub-gate.js"></script>
 <script src="dashboard-data.js?v=6a91d1367f"></script>
 </head>
@@ -400,10 +401,10 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     <input type="search" id="railQ" autocomplete="off" spellcheck="false" placeholder="Search" aria-label="Search initiatives">
   </div>
   <nav aria-label="Initiative Hub">
-    <button type="button" data-view="initiatives" title="MISMO Initiatives">
+    <button type="button" data-view="initiatives" data-hq="initiatives" title="MISMO Initiatives">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z"/></svg>
       <span>MISMO Initiatives</span><b class="count" id="countActive"></b></button>
-    <button type="button" data-view="potential" title="Potential Initiatives">
+    <button type="button" data-view="potential" data-hq="potential" title="Potential Initiatives">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6 M10 21h4 M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V17h5v-1.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>
       <span>Potential Initiatives</span><b class="count" id="countPotential"></b></button>
     <a href="calendar.html" title="Meeting Calendar">

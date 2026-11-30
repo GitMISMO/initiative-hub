@@ -468,7 +468,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
           `<button type="button" class="lb-tab" role="tab" data-role="${i}" aria-selected="${i === r}" tabindex="${i === r ? 0 : -1}">${esc(x[0])}</button>`).join('')}</div></header>
       <div class="lb-body"><div class="hp-grid">
         <section class="hp-card" aria-labelledby="hpDo"><h2 id="hpDo">${esc(R[0])}: What You Do Here</h2><p class="hp-who">${esc(R[1])}</p><ol class="hp-steps">${R[2].map(s => `<li><span>${esc(s)}</span></li>`).join('')}</ol></section>
-        <section class="hp-card" aria-labelledby="hpGood"><h2 id="hpGood">Good to Know</h2><ul class="hp-good">${R[3].map(s => `<li>${esc(s)}</li>`).join('')}</ul>
+        <section class="hp-card" aria-labelledby="hpGood"><h2 id="hpGood">Good to Know</h2><ul class="hp-good">${(guide === 'hub' ? R[3].concat(['Back goes to the last page you were on and closes an open panel first; it never undoes a change.']) : R[3]).map(s => `<li>${esc(s)}</li>`).join('')}</ul>
           <h2 class="more">What This Is</h2><p class="hp-what">${esc(G.what)}</p>
           <div class="hp-q">Something missing or unclear? Tell <b>Perry Williams</b> (<a href="mailto:pwilliams@mba.org">pwilliams@mba.org</a>).</div></section></div>
         <section class="hp-card" style="margin-top:16px" aria-labelledby="hpFlow"><h2 id="hpFlow">${esc(G.flowTitle)}</h2><div class="hp-flow">${G.flow.map(n =>

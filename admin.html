@@ -38,6 +38,7 @@
   })();
 </script>
 <script src="/assets/session.js"></script>
+<script src="/assets/back.js"></script>
 <script src="dashboard-data.js?v=6a91d1367f"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -562,36 +563,36 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     <input type="search" id="railQ" autocomplete="off" spellcheck="false" placeholder="Search" aria-label="Search this section">
   </div>
   <nav aria-label="Admin sections">
-    <button type="button" data-view="people" title="People">
+    <button type="button" data-view="people" data-hq="people" title="People">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 19v-1.5a3.5 3.5 0 00-3.5-3.5h-5A3.5 3.5 0 004 17.5V19"/><circle cx="10" cy="7.5" r="3.5"/><path d="M20 19v-1.5a3.5 3.5 0 00-2.5-3.35M15.5 4.3a3.5 3.5 0 010 6.4"/></svg>
       <span>People</span><b class="count" id="nPeople"></b></button>
-    <button type="button" data-view="tools" title="Tools">
+    <button type="button" data-view="tools" data-hq="tools" title="Tools">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>
       <span>Tools</span><b class="count" id="nTools"></b></button>
-    <button type="button" data-view="requests" title="Requests">
+    <button type="button" data-view="requests" data-hq="requests" title="Requests">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4.5M5 4.5h11l-2 4 2 4H5"/></svg>
       <span>Requests</span></button>
-    <button type="button" data-view="security" title="Security">
+    <button type="button" data-view="security" data-hq="security" title="Security">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.4-7.5 9.5-4.3-1.1-7.5-4.9-7.5-9.5V6L12 3z"/><path d="M8.8 12.2l2.2 2.2 4.3-4.6"/></svg>
       <span>Security</span></button>
   </nav>
   <div class="railgrp"><span>Initiative Hub</span>
     <nav aria-label="Initiative Hub settings">
-      <button type="button" data-view="types" title="Stakeholder Types">
+      <button type="button" data-view="types" data-hq="types" title="Stakeholder Types">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12V4h8l9 9-8 8-9-9z"/><circle cx="7.5" cy="8.5" r="1.3"/></svg>
         <span>Stakeholder Types</span><b class="count" id="nTypes"></b></button>
-      <button type="button" data-view="fac" title="Facilitators">
+      <button type="button" data-view="fac" data-hq="fac" title="Facilitators">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></svg>
         <span>Facilitators</span><b class="count" id="nFac"></b></button>
-      <button type="button" data-view="arch" title="Architects">
+      <button type="button" data-view="arch" data-hq="arch" title="Architects">
         <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v3M12 6l-6.5 14M12 6l6.5 14"/><circle cx="12" cy="7.5" r="1.8"/><path d="M7.5 15.5h9"/></svg>
         <span>Architects</span><b class="count" id="nArch"></b></button>
     </nav>
   </div>
   <div class="railgrp"><span>Record</span>
-    <nav aria-label="Record"><button type="button" data-view="activity" title="Activity">
+    <nav aria-label="Record"><button type="button" data-view="activity" data-hq="activity" title="Activity">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>
-      <span>Activity</span></button><button type="button" data-view="usage" title="Claude usage">
+      <span>Activity</span></button><button type="button" data-view="usage" data-hq="usage" title="Claude usage">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16M7 16v-4M12 16V7M17 16v-6"/></svg>
       <span>Claude usage</span></button></nav>
   </div>
@@ -844,6 +845,12 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   function closeReveal(){ $('revealCode').textContent = ''; $('reveal').hidden = true; if (revealBack && revealBack.isConnected) revealBack.focus(); }
   $('revealClose').addEventListener('click', closeReveal);
   $('reveal').addEventListener('keydown', e => { if (e.key === 'Escape') closeReveal(); });
+  /* Back (CN-033): Back closes what is open before it changes page. Registered bottom layer first:
+     the person open in People, then the passcode box that can sit on top of it. */
+  if (window.MismoBack) {
+    MismoBack.layer({ isOpen: () => view === 'people' && !!openDrawer, close: () => { openDrawer = null; renderAccess(); } });
+    MismoBack.layer({ isOpen: () => !$('reveal').hidden, close: closeReveal });
+  }
   $('revealCopy').addEventListener('click', async e => {
     const b = e.currentTarget;
     try { await navigator.clipboard.writeText($('revealCode').textContent); b.textContent = 'Copied'; }
@@ -937,7 +944,18 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   const adminHasAll = p => TOOLS.every(t => keysOf(t).every(k => (p.access || {})[k] === 'admin'));
   function giveAll(p){ p.access = p.access || {}; TOOLS.forEach(t => keysOf(t).forEach(k => { p.access[k] = 'admin'; })); }
   /* A tool with more than one key: the others always follow the row's own. */
-  function follow(p, t){ (t.also || []).forEach(k => { if (p.access[t.key]) p.access[k] = p.access[t.key]; else delete p.access[k]; }); }
+  /* A key in another tool's also list can be a tool row of its own (connected-systems in Team HQ's also, CN-027).
+     Having the parent tool raises it to the parent's level, but it is never lowered or taken away, since people
+     can be given it on its own. Keys that aren't rows of their own still mirror the parent exactly. */
+  const RANK = { view:1, edit:2, admin:3 };
+  const ownRow = k => TOOLS.some(t => t.key === k);
+  function follow(p, t){ (t.also || []).forEach(k => {
+    if (ownRow(k)) { const up = p.access[t.key]; if (up && (RANK[up] || 0) > (RANK[p.access[k]] || 0)) p.access[k] = up; return; }
+    if (p.access[t.key]) p.access[k] = p.access[t.key]; else delete p.access[k];
+  }); }
+  const followNeeded = (p, t) => (t.also || []).some(k => ownRow(k)
+    ? !!p.access[t.key] && (RANK[p.access[t.key]] || 0) > (RANK[p.access[k]] || 0)
+    : (p.access[k] || null) !== (p.access[t.key] || null));
 
   let toolList = null;
   function loadToolList(){
@@ -971,7 +989,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
       let synced = false;
       for (const p of Object.values(acc.people)) for (const t of TOOLS) if (t.also) {
         p.access = p.access || {};
-        if (t.also.some(k => (p.access[k] || null) !== (p.access[t.key] || null))) { follow(p, t); synced = true; }
+        if (followNeeded(p, t)) { follow(p, t); synced = true; }
       }
       if (synced){ acc.dirty = true; setTimeout(() => setStatus('accStatus', 'dirty', 'Access to tools with more than one key brought into line. Save to keep it.'), 0); }
       if (Object.values(acc.people).some(p => p.platformAdmin && !adminHasAll(p))) {
