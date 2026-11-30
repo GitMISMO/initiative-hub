@@ -1,5 +1,9 @@
 # MISMO Initiative Hub — Project Context
 
+## Start Here
+
+At the start of every session, read GitMISMO/mismo-connections (README.md and CHANGE-NOTICES.md) and follow it. Before building or changing an app, read its BUILD-STANDARDS.md.
+
 This file exists so a new Claude Code session (or a fresh `opusplan` planning pass)
 can pick this project up without re-deriving conventions that were already worked
 out, sometimes the hard way, across many earlier sessions in Claude.ai.
