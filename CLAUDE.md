@@ -337,6 +337,11 @@ one step with `git push origin test:main` (keep `test` level with `main` afterwa
 on main, or run Publish by hand with `live_ref` set to the last good commit. The workflow checks both addresses answer and
 that the guard is only on the test copy. `*.md`, `_dev/`, `.github/` and hidden files are no longer published.
 
+**Request 12 is FROZEN (30 Nov 2026): `bfe4081`, fingerprint `f7b07f13…`, 39 suites and 1,436 checks passing, plus
+`run-suites-in-s3.mjs`. The IT document (`make12.js`) has the whole setup: S3 bucket and policy, six environment variables
+(MYMISMO_GITHUB_TOKEN and the two MEDIA_SIGNUPS values sent separately), the VAPID key command, the code, two EventBridge
+schedules, runtime and concurrency checks; the timeout stays 3 minutes. Rollback `922dfc8` (`1ce1cf15`), schedules off.
+Anything that lands before it's sent means a re-freeze and a rebuilt document.**
 **Who looks after request 12 (Perry, 30 Nov 2026):** Perry's relay chat, the one that froze and sent requests 10 and 11,
 takes request 12 from here: it adds anything new to the bundle until Dec 3, then re-freezes it and builds the IT document.
 Other chats: send relay changes to Perry, or post a Change Notice For `Save relay`, rather than editing `_dev/aws` while
