@@ -342,6 +342,8 @@ dialog.lb-dlg::backdrop{background:rgba(6,32,47,.45)}
 @media (prefers-reduced-motion: reduce){ .lb-card,.lb-dom,.lb-dom-h .chev{transition:none} .lb-card:hover{transform:none} }
 
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.ver{display:block;padding:8px 12px 2px;font-size:11px;line-height:1.3;color:rgba(255,255,255,.62);font-variant-numeric:tabular-nums}@media(max-width:860px){.ver{display:none}}
+.hp-conn{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;margin-top:10px}.hp-conn h3{margin:0 0 8px;font-size:12.5px;letter-spacing:.06em;text-transform:uppercase;opacity:.75}@media(max-width:900px){.hp-conn{grid-template-columns:1fr}}
 </style>
   <script src="/assets/session.js"></script>
 <script src="hub-gate.js"></script>
@@ -375,6 +377,7 @@ html[data-theme="dark"] .hp-steps li::before{background:#50A4DB;color:#0F314C}
 @media (max-width:900px){ .hp-grid{grid-template-columns:1fr} }
 #hubHelpBtn[aria-current="page"]{background:rgba(116,191,235,.18);color:#fff;box-shadow:inset 3px 0 0 #74BFEB;font-weight:600}
 </style>
+<script src="version-stamp.js" defer></script>
 </head>
 <body>
 
@@ -444,7 +447,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   </div>
   <div class="foot">
     <button type="button" class="theme-btn" id="themeToggleBtn"></button>
-  </div>
+  <span class="ver" data-version-stamp></span></div>
 </aside>
 
 <main>
@@ -459,6 +462,21 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   const view = document.getElementById('view-help');
   let guide = location.hash.slice(1) === 'work-requests' ? 'work-requests' : 'hub', role = {};
   const node = n => `<div class="hp-node ${n[2] || ''}">${esc(n[0])}${n[1] ? `<small>${esc(n[1])}</small>` : ''}</div>`;
+  /* How It Connects (CN-008): from the MISMO Connections Map. Keep it to what the map says; when a connection changes,
+     the map changes first, then this. */
+  const CONNECTS = [
+    ['What It Reads', [
+      ['From Meeting Trackers:', 'every workgroup\u2019s meeting times, each day. The Meeting Calendar and every overview use them; change a time in Meeting Trackers, never on a Hub page.'],
+      ['From the MMS:', 'where each work request stands in the MMS, every 5 minutes, kept on the request in its own field. The Hub doesn\u2019t show it yet.'],
+      ['From Forms and shared pages:', 'the list of tools People & Access offers, whenever a tool is added or renamed.']]],
+    ['What It Sends', [
+      ['To the MMS:', 'approved work requests with a WR#, which the MMS reads every 5 minutes and files once, at Approved \u2013 Set Up.'],
+      ['To Team HQ:', 'the home page\u2019s numbers, which become the Initiative Hub tile.'],
+      ['To every MISMO tool:', 'who can open it and what they can do there, from People & Access, through the save relay.']]],
+    ['What Drives What', [
+      ['A save', 'goes through the save relay to the private initiative-hub-data repository, checked against the version you opened, so two people never overwrite each other.'],
+      ['Approving a work request', 'is what puts it in the MMS. Changing it later in the Hub doesn\u2019t change the MMS\u2019s copy.'],
+      ['A meeting time', 'comes only from Meeting Trackers, so the calendar and the overviews always agree.']]]];
   function render(focus){
     const G = GUIDES[guide], r = Math.min(role[guide] || 0, G.roles.length - 1), R = G.roles[r];
     view.innerHTML = `<header class="lb-band">${WAVES}<div class="lb-eyebrow" style="position:relative">Help</div><h1 style="position:relative">How ${esc(G.name.replace(/^the /, 'the '))} Works</h1>
@@ -472,7 +490,8 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
           <h2 class="more">What This Is</h2><p class="hp-what">${esc(G.what)}</p>
           <div class="hp-q">Something missing or unclear? Tell <b>Perry Williams</b> (<a href="mailto:pwilliams@mba.org">pwilliams@mba.org</a>).</div></section></div>
         <section class="hp-card" style="margin-top:16px" aria-labelledby="hpFlow"><h2 id="hpFlow">${esc(G.flowTitle)}</h2><div class="hp-flow">${G.flow.map(n =>
-          Array.isArray(n[0]) ? `<div class="hp-split">${n.map(node).join('')}</div>` : node(n)).join('<span class="hp-arr" aria-hidden="true">→</span>')}</div></section></div>`;
+          Array.isArray(n[0]) ? `<div class="hp-split">${n.map(node).join('')}</div>` : node(n)).join('<span class="hp-arr" aria-hidden="true">→</span>')}</div></section>
+        <section class="hp-card" style="margin-top:16px" aria-labelledby="hpConn"><h2 id="hpConn">How It Connects</h2><p class="hp-what">What the Initiative Hub reads from other MISMO systems, what it sends them, and what drives what.</p><div class="hp-conn">${CONNECTS.map(c => `<div><h3>${esc(c[0])}</h3><ul class="hp-good">${c[1].map(x => `<li><b>${esc(x[0])}</b> ${esc(x[1])}</li>`).join('')}</ul></div>`).join('')}</div></section></div>`;
     view.querySelectorAll('[data-guide]').forEach(b => b.addEventListener('click', () => { guide = b.dataset.guide;
       try { history.replaceState(null, '', location.pathname + (guide === 'hub' ? '' : '#work-requests')); } catch (e) {} render('[data-guide="' + guide + '"]'); }));
     view.querySelectorAll('[data-role]').forEach(b => { b.addEventListener('click', () => { role[guide] = +b.dataset.role; render('[data-role="' + b.dataset.role + '"]'); });

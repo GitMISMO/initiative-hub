@@ -345,11 +345,13 @@ dialog.lb-dlg::backdrop{background:rgba(6,32,47,.45)}
 
 .visually-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 kbd{font-family:inherit}   /* no monospace anywhere (the MISMO build standard) */
+.ver{display:block;padding:8px 12px 2px;font-size:11px;line-height:1.3;color:rgba(255,255,255,.62);font-variant-numeric:tabular-nums}@media(max-width:860px){.ver{display:none}}
 </style>
   <script src="/assets/session.js"></script>
 <script src="/assets/back.js"></script>
 <script src="hub-gate.js"></script>
 <script src="dashboard-data.js?v=b92abd159d"></script>
+<script src="version-stamp.js" defer></script>
 </head>
 <body>
 
@@ -425,7 +427,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     <button type="button" class="theme-btn" id="replayTourBtn" aria-label="Replay the color tour with sound" title="Replay the color tour with sound">
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z M15.5 8.5a5 5 0 0 1 0 7 M19 5a10 10 0 0 1 0 14"/></svg><span>Color Tour</span></button>
     <button type="button" class="theme-btn" id="themeToggleBtn"></button>
-  </div>
+  <span class="ver" data-version-stamp></span></div>
 </aside>
 
 <main>

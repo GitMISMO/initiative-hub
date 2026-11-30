@@ -2,6 +2,7 @@
 
 One line per change people would notice, newest first.
 
+- 2026-11-30: A version stamp at the foot of the left menu on every page (when the page was published and its fingerprint), and a How It Connects section in Help: what the Hub reads, what it sends and what drives what (CN-008).
 - 2026-11-30: People & Access works on a phone: one card per person that opens in place with their tools A to Z, a plain list of choices for each, search at the top, 10 people a page, controls easy to tap and Save Access pinned to the bottom while there are changes (Jonna's request, Nov 28).
 - 2026-11-30: The standard MISMO look on every page: IBM Plex Sans everywhere (no Libre Franklin, Archivo or monospace; figures line up with tabular numbers) and squared-off corners on buttons, tabs, tags and filters instead of pill shapes (CN-008).
 - 2026-11-30: When GitHub's hourly limit is reached, a save waits and goes through once GitHub resets instead of failing (Work Requests), or says plainly to save again in a few minutes (dashboards and overviews); Work Requests reads every 2 minutes instead of every 30 seconds, the Ideas Inbox every 15 (CN-014).
