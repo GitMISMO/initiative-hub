@@ -2,6 +2,7 @@
 <html lang="en" data-rs-gate>
 <head>
 <meta charset="UTF-8">
+<link rel="icon" type="image/png" sizes="48x48" href="https://resources.mismo.org/assets/favicon-48x48.png">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Help — MISMO Initiative Hub</title>
 <script>
@@ -34,7 +35,7 @@
     /* Libre Franklin, as this page has always used (Perry, 29 Sept), rather than Summit HQ's IBM Plex.
        The shared account button asks for it too, so the two now match. */
     --font:"Libre Franklin",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
-    --hq-h:64px; --rail-w:240px; --rail-mini:62px;
+    --hq-h:68px; --rail-w:240px; --rail-mini:62px;
     /* The domains keep their own colours (the color tour depends on them). */
     --brand:#2A4DFF; --teal:#0E9488; --gold:#D97706; --rose:#C2255C; --violet:#7C3AED; --fuchsia:#C026D3;
     --graphite:#475569; --emerald:#059669; --cyan:#0891B2; --indigo:#4F46E5; --crimson:#9F1239;
@@ -75,8 +76,8 @@
   .logoplate{background:#fff;border-radius:5px;padding:9px 13px;display:flex;align-items:center;line-height:0;
     flex:0 0 auto;box-shadow:0 1px 0 rgba(80,164,219,.35)}
   .logoplate svg{height:24px;width:auto;display:block}
-  .mastrule{display:block;width:2px;height:34px;flex:0 0 auto;margin-inline:20px;border-radius:1px;background:var(--sky)}
-  .hqname{font-size:15.5px;font-weight:700;letter-spacing:-.005em;color:var(--sky);white-space:nowrap;
+  .mastrule{display:block;width:1px;height:42px;flex:0 0 auto;margin-inline:14px;background:rgba(80,164,219,.4)}
+  .hqname{font-size:16px;font-weight:500;letter-spacing:0;color:var(--sky-soft);white-space:nowrap;
     min-width:0;overflow:hidden;text-overflow:ellipsis}
   .hqtop-r{margin-left:auto;display:flex;align-items:center;gap:13px;flex:0 0 auto}
   .eyebrow-m{font-size:10.5px;letter-spacing:.11em;text-transform:uppercase;color:rgba(255,255,255,.62);font-weight:600;white-space:nowrap}
@@ -238,10 +239,10 @@
   /* phone width: the sections shrink to icons, as Summit HQ's do */
   @media (max-width:760px){
     :root{--hq-h:55px;--rail-w:58px;--rail-mini:58px}
-    .hqtop{padding-inline:12px}
+    .hqtop{padding-inline:16px}
     .logoplate{padding:7px 10px}
-    .logoplate svg{height:18px}
-    .mastrule{height:30px;margin-inline:10px}
+    .logoplate svg{height:19px}
+    .mastrule{height:33px;margin-inline:11px}
     .hqname{font-size:13px}
     .eyebrow-m{display:none}
     .railhide{display:none}
