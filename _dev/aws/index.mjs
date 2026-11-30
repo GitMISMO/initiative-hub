@@ -129,13 +129,32 @@ const CONFIG_FILES = {
         keys.add(key); names.add(name.toLowerCase());
         types.push({ key, name });
       }
-      // A type still referenced by a dashboard cannot be removed. usage comes from the
-      // committed file, so the guard cannot be bypassed by editing the request.
+      // A type still referenced by a dashboard cannot be removed or archived. usage comes from
+      // the committed file, so the guard cannot be bypassed by editing the request.
       const usage = current?.usage && typeof current.usage === 'object' ? current.usage : {};
       for (const [dash, used] of Object.entries(usage)) {
         for (const k of used) if (!keys.has(k)) return { error: 'IN_USE', key: k, dashboard: dash };
       }
-      return { content: { types, usage } };
+      /* Archived types (relay request 12, CN-008: archive, never delete). Kept beside the live list so a type can be
+       * brought back with its key, and so dashboards can still name one in saved data; only `types` is offered for
+       * new choices. Same checks as a live type, and a key or name can't be both live and archived. */
+      const archived = [];
+      if (body.archived !== undefined && !Array.isArray(body.archived)) return { error: 'BAD_CONTENT' };
+      const aKeys = new Set(), aNames = new Set();
+      for (const t of body.archived || []) {
+        const key = typeof t?.key === 'string' ? t.key.trim() : '';
+        const name = typeof t?.name === 'string' ? t.name.trim() : '';
+        if (!key || key.length > 80) return { error: 'BAD_KEY', key };
+        if (!name || name.length > 80) return { error: 'BAD_NAME', key };
+        if (keys.has(key) || aKeys.has(key)) return { error: 'DUPLICATE_KEY', key };
+        if (names.has(name.toLowerCase()) || aNames.has(name.toLowerCase())) return { error: 'DUPLICATE_NAME', key };
+        aKeys.add(key); aNames.add(name.toLowerCase());
+        const entry = { key, name };
+        if (typeof t.archivedAt === 'string' && Number.isFinite(Date.parse(t.archivedAt))) entry.archivedAt = new Date(Date.parse(t.archivedAt)).toISOString();
+        if (typeof t.by === 'string' && t.by.trim()) entry.by = t.by.trim().slice(0, 120);
+        archived.push(entry);
+      }
+      return { content: archived.length ? { types, usage, archived } : { types, usage } };
     }
   }
 };

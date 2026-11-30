@@ -367,7 +367,7 @@
    * data is invalidated. Dashboards call typesLoad() at boot and typeName() at every
    * point a type is shown. If the file can't be read, typeName() returns the key, so the
    * page degrades to today's behaviour rather than to blanks. */
-  var typeNames = {};
+  var typeNames = {}, archivedTypeNames = {};   /* archived: still named in saved data, never offered (CN-008) */
   async function typesLoad() {
     try {
       var got = await relayFile('stakeholder-types.json');
@@ -376,10 +376,13 @@
       var map = {};
       (doc.types || []).forEach(function (t) { if (t && t.key) map[t.key] = t.name || t.key; });
       typeNames = map;
+      var arch = {};
+      (doc.archived || []).forEach(function (t) { if (t && t.key) arch[t.key] = t.name || t.key; });
+      archivedTypeNames = arch;
       return true;
     } catch (e) { return false; }
   }
-  function typeName(key) { return Object.prototype.hasOwnProperty.call(typeNames, key) ? typeNames[key] : key; }
+  function typeName(key) { var own = Object.prototype.hasOwnProperty; return own.call(typeNames, key) ? typeNames[key] : own.call(archivedTypeNames, key) ? archivedTypeNames[key] : key; }
 
   /* ---------- global config (admin key only; used by the admin panel) ---------- */
 

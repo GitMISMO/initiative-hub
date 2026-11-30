@@ -2,6 +2,7 @@
 
 One line per change people would notice, newest first.
 
+- 2026-11-30: People & Access archives a facilitator instead of removing them: off the drop-downs and unable to sign in, kept in an Archived list with Bring Back (CN-008).
 - 2026-11-30: A page safety list on every page: the browser only loads code, fonts and frames from, and only sends data to, the places the Hub needs (CN-008).
 - 2026-11-30: System Health in the Admin Console (under Record): whether saving works and which relay release is running, whether the automatic checks pass, each connection in and out with when it last arrived, and failed checks in the last 30 days (CN-008).
 - 2026-11-30: People & Access archives an account instead of removing it: from the save on, they can't sign in to any tool, their access is kept, and Bring Back in the Archived list puts everything as it was (CN-008).

@@ -42,7 +42,7 @@
 </script>
 <script src="/assets/session.js"></script>
 <script src="/assets/back.js"></script>
-<script src="dashboard-data.js?v=b92abd159d"></script>
+<script src="dashboard-data.js?v=4ed2d2651e"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap">
@@ -1395,9 +1395,9 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   function renderDrift(){
     const el = $('facDrift');
     if (!roster) { el.hidden = true; return; }
-    const inList = new Set(fac.list.map(f => f.name.trim()));
+    const inList = new Set(facActive(fac.list).map(f => f.name.trim()));
     const missing = roster.filter(n => !inList.has(n));
-    const want = rosterNamesFor(fac.list);
+    const want = rosterNamesFor(facActive(fac.list));
     const stale = publishPending || (!fac.dirty && (want.length !== roster.length || want.some((n, i) => n !== roster[i])));
     /* After a save whose publish failed, the drop-downs are simply behind: offering to
        add back a name that was just removed would undo what the save meant. */
@@ -1430,7 +1430,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   async function publishRoster(){
     showErr('facErr');
     try {
-      const names = await S.roster.publish(fac.list);
+      const names = await S.roster.publish(facActive(fac.list));   /* archived facilitators stay off the drop-downs */
       publishPending = false;
       roster = names.map(n => n.name).sort((a, b) => a.localeCompare(b, 'en'));
       renderDrift();
@@ -1441,10 +1441,16 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
       return false;
     }
   }
+  /* Archived facilitators (CN-008): an expiry date that has passed, which the relay already refuses at sign-in, so
+     nothing is deleted. They come off the drop-downs (the roster publishes active facilitators only) and Bring Back
+     clears the date. */
+  const facArchived = f => !!f.expires && Date.parse(f.expires) <= Date.now();
+  const facActive = list => list.filter(f => !facArchived(f));
   function renderFac(){
-    $('nFac').textContent = fac.list.length;
-    $('facSub').textContent = `${fac.list.length} ${fac.list.length === 1 ? 'facilitator' : 'facilitators'}. Administrators are not listed; they are not facilitators.`;
-    const rows = fac.list.map((f, i) => ({ f, i })).filter(({ f }) => matches(f.name, f.email));
+    const active = facActive(fac.list), gone = fac.list.map((f, i) => ({ f, i })).filter(({ f }) => facArchived(f));
+    $('nFac').textContent = active.length;
+    $('facSub').textContent = `${active.length} ${active.length === 1 ? 'facilitator' : 'facilitators'}${gone.length ? `, ${gone.length} archived` : ''}. Administrators are not listed; they are not facilitators. Nothing is deleted: a facilitator is archived and can be brought back.`;
+    const rows = fac.list.map((f, i) => ({ f, i })).filter(({ f }) => !facArchived(f) && matches(f.name, f.email));
     $('facList').innerHTML = '<div class="lh frow"><span>Facilitator</span><span>Expires</span><span></span></div>' +
       (rows.length ? rows.map(({ f, i }) => {
         const cls = ['row frow', expiryNote(f.expires).soon ? 'soon' : '', freshRow === 'fac:' + f.name ? 'fresh' : ''].filter(Boolean).join(' ');
@@ -1452,14 +1458,17 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
             `<div class="nm">${esc(f.name)}</div><div class="em">${f.email ? esc(f.email) : 'No email on file'}</div></div></div>` +
           expCell('data-exp', i, f.expires, `${f.name} expires`) +
           `<div class="acts"><button class="btn sm" type="button" data-reset="${i}">Reset password</button>` +
-            `<button class="btn sm danger" type="button" data-remove="${i}">Remove</button></div></div>`;
-      }).join('') : `<div class="empty">${query ? 'Nobody matches that search.' : 'No facilitators yet. Add the first one with the button above.'}</div>`);
+            `<button class="btn sm danger" type="button" data-remove="${i}">Archive</button></div></div>`;
+      }).join('') : `<div class="empty">${query ? 'Nobody matches that search.' : 'No facilitators yet. Add the first one with the button above.'}</div>`) +
+      (gone.length ? `<div class="arch"><div class="arch-h"><b>Archived</b><i>${gone.length}</i><span>Can\u2019t sign in and aren\u2019t in the drop-downs. Bring someone back any time.</span></div>` +
+        gone.filter(({ f }) => matches(f.name, f.email)).map(({ f, i }) => `<div class="arch-row"><span class="pn"><b>${esc(f.name)}</b><small>${f.email ? esc(f.email) + ' \u00b7 ' : ''}since ${esc(archDate(f.expires))}</small></span><button type="button" class="btn sm" data-fac-restore="${i}">Bring Back</button></div>`).join('') + '</div>' : '');
     $('facSave').disabled = !fac.dirty;
     renderDrift();
   }
   function markFac(){ fac.dirty = true; setStatus('facStatus', 'dirty'); showErr('facErr'); renderFac(); }
   $('facList').addEventListener('click', async e => {
-    const rs = e.target.closest('[data-reset]'), rm = e.target.closest('[data-remove]');
+    const rs = e.target.closest('[data-reset]'), rm = e.target.closest('[data-remove]'), back = e.target.closest('[data-fac-restore]');
+    if (back) { delete fac.list[+back.dataset.facRestore].expires; markFac(); return; }
     if (rs) {
       const f = fac.list[+rs.dataset.reset];
       const code = S.facilitators.generatePasscode();
@@ -1468,7 +1477,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
     }
     if (rm) {
       const f = fac.list[+rm.dataset.remove];
-      if (confirm(`Remove ${f.name}? They come off every facilitator drop-down, and a save with their passcode is refused. Names already chosen stay as they are.`)) { fac.list.splice(+rm.dataset.remove, 1); markFac(); }
+      if (confirm(`Archive ${f.name}? Once you save, they come off every facilitator drop-down and can\u2019t sign in. Names already chosen stay as they are, and you can bring them back any time.`)) { f.expires = new Date().toISOString().slice(0, 10); markFac(); }
     }
   });
   $('facList').addEventListener('change', e => {
