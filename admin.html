@@ -1890,7 +1890,7 @@ c57 -33 76 -84 76 -200 0 -116 -19 -167 -76 -200 -32 -19 -52 -20 -294 -20
   const hl = { at: 0, html: '' };
   const RELAY_RELEASES = { '1ce1cf15': 'Request 11', '03c23dd0': 'Request 12' };
   const hlAgo = t => { const d = t ? new Date(t) : null; if (!d || isNaN(d)) return '\u2014'; const m = Math.round((Date.now() - d) / 6e4);
-    if (m < 2) return 'Just now'; if (m < 60) return m + ' minutes ago'; if (m < 36 * 60) return Math.round(m / 60) + ' hours ago';
+    if (m < 2) return 'Just now'; if (m < 60) return m + ' minutes ago'; if (m < 36 * 60) { const h = Math.round(m / 60); return h === 1 ? '1 hour ago' : h + ' hours ago'; }
     return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); };
   const hlGet = url => Promise.race([fetch(url, { cache: 'no-store' }), new Promise((_, no) => setTimeout(() => no(new Error('no answer in 15 seconds')), 15000))])
     .then(r => { if (!r.ok) throw new Error('answered ' + r.status); return r; });
