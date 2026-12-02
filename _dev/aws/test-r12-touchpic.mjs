@@ -10,13 +10,14 @@ const FEED = { repo: 'Org/SummitData', path: 'data/feed-mymismo-attendees.json' 
 const ENTRY = { repo: 'Org/MyMismoData', origin: ORIGIN, writable: [], attendeeFeed: FEED, attendees: true };
 const setProjects = entry => { put('Org/Config:projects.json', { mymismo: entry, 'summit-hq': { repo: 'Org/SummitData', origin: ORIGIN, writable: ['data/'] } }); __resetProjectsCache(); };
 put('Org/Accounts:access.json', { people: {
-  'staff@example.org': { name: 'Sky Staff', hash: pb('x'), access: { mymismo: 'admin', 'summit-hq': 'admin' } },
+  /* Request 22 (Jonna, Dec 2, 2026): MISMO staff, who log touchpoints, are the platform administrators. */
+  'staff@example.org': { name: 'Sky Staff', hash: pb('x'), platformAdmin: true, access: { mymismo: 'admin', 'summit-hq': 'admin' } },
   'fac@example.org': { name: 'Fay Facilitator', hash: pb('x'), access: { mymismo: 'staff', 'meeting-trackers': 'staff' } },
   'view@example.org': { name: 'Vic View', hash: pb('x'), access: { mymismo: 'view', 'summit-hq': 'view' } },
   'none@example.org': { name: 'No App', hash: pb('x'), access: { 'summit-hq': 'admin' } },
   'm360@example.org': { name: 'Mo Member', hash: pb('x'), access: { 'member-360': 'staff' } },
   'm360v@example.org': { name: 'Val Viewer', hash: pb('x'), access: { 'member-360': 'view' } },
-  'staff2@example.org': { name: 'Sue Second', hash: pb('x'), access: { mymismo: 'admin', 'summit-hq': 'admin' } } } });
+  'staff2@example.org': { name: 'Sue Second', hash: pb('x'), platformAdmin: true, access: { mymismo: 'admin', 'summit-hq': 'admin' } } } });
 const LAST = new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10), FIRST = new Date(Date.now() + 17 * 86400000).toISOString().slice(0, 10);
 put('Org/SummitData:data/feed-mymismo-attendees.json', { updated: new Date().toISOString(), summits: {
   nola: { name: '2027 Winter Summit', first: FIRST, last: LAST, people: [

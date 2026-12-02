@@ -1,5 +1,6 @@
 /* MyMISMO: name tag scanning and Summit Photos (relay request 17), with request 22: an @mba.org sign-in never scans as
- * staff or a facilitator, whatever its access. Run: node test-mymismo22.mjs. A stand-in GitHub and mail
+ * staff or a facilitator unless it is a platform administrator; platform administrators scan as staff, everyone else
+ * given MyMISMO as a facilitator. Run: node test-mymismo22.mjs. A stand-in GitHub and mail
  * flow, as test-mymismo16.mjs. Every person, address and registration number here is made up. */
 import { pbkdf2Sync, createHmac, createHash } from 'node:crypto';
 const ORIGIN = 'https://resources.example';
@@ -11,7 +12,10 @@ const FEED = { repo: 'Org/SummitData', path: 'data/feed-mymismo-attendees.json' 
 const ENTRY = { repo: 'Org/MyMismoData', origin: ORIGIN, writable: [], attendeeFeed: FEED, attendees: true };
 const setProjects = entry => { put('Org/Config:projects.json', { mymismo: entry, 'summit-hq': { repo: 'Org/SummitData', origin: ORIGIN, writable: ['data/'] } }); __resetProjectsCache(); };
 put('Org/Accounts:access.json', { people: {
-  'staff@example.org': { name: 'Sky Staff', hash: pb('x'), access: { mymismo: 'admin', 'summit-hq': 'admin' } },
+  'staff@example.org': { name: 'Sky Staff', hash: pb('x'), platformAdmin: true, access: { mymismo: 'admin', 'summit-hq': 'admin' } },
+  'boss@mba.org': { name: 'Bo Admin', hash: pb('x'), platformAdmin: true, access: {} },
+  'mt@example.org': { name: 'Mo Tracker', hash: pb('x'), access: { 'meeting-trackers': 'staff' } },
+  'fac2@example.org': { name: 'Flo Facilitator', hash: pb('x'), access: { mymismo: 'staff', 'summit-hq': 'staff' } },
   'fac@example.org': { name: 'Fay Facilitator', hash: pb('x'), access: { mymismo: 'staff', 'meeting-trackers': 'staff' } },
   'view@example.org': { name: 'Vic View', hash: pb('x'), access: { mymismo: 'view', 'summit-hq': 'view' } },
   'pat@mba.org': { name: 'Pat MBA', hash: pb('x'), access: { mymismo: 'staff', 'summit-hq': 'staff', 'meeting-trackers': 'staff' } },
@@ -61,9 +65,15 @@ setProjects({ ...ENTRY, scan: true, photos: true, mediaReviewers: ['Staff@exampl
 
 /* ---------- who can scan ---------- */
 r = await call('GET', '/mymismo/scan/me', { tok: ST }); d = J(r);
-ok('staff (MyMISMO and Summit HQ) scan as staff', r.statusCode === 200 && d.role === 'staff', d);
+ok('staff (platform administrators) scan as staff', r.statusCode === 200 && d.role === 'staff', d);
 r = await call('GET', '/mymismo/scan/me', { tok: FA }); d = J(r);
-ok('facilitators (MyMISMO and Meeting Trackers) scan as facilitators', r.statusCode === 200 && d.role === 'facilitator', d);
+ok('facilitators (MyMISMO at staff level) scan as facilitators', r.statusCode === 200 && d.role === 'facilitator', d);
+r = await call('GET', '/mymismo/scan/me', { tok: staffTok('fac2@example.org') }); d = J(r);
+ok('MyMISMO with Summit HQ, not a platform administrator, scans as a facilitator (Dec 2, 2026)', r.statusCode === 200 && d.role === 'facilitator', d);
+r = await call('GET', '/mymismo/scan/me', { tok: staffTok('boss@mba.org') }); d = J(r);
+ok('a platform administrator with an @mba.org address scans as staff (Dec 2, 2026)', r.statusCode === 200 && d.role === 'staff', d);
+r = await call('GET', '/mymismo/scan/me', { tok: staffTok('mt@example.org') }); d = J(r);
+ok('Meeting Trackers at staff level, without MyMISMO, scans as a facilitator (Dec 2, 2026)', r.statusCode === 200 && d.role === 'facilitator', d);
 r = await call('GET', '/mymismo/scan/me', { tok: VI });
 ok('view-only MyMISMO can\'t scan', r.statusCode === 403, r.statusCode);
 r = await call('GET', '/mymismo/scan/me', { tok: NO });

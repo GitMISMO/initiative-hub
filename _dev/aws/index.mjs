@@ -4025,10 +4025,12 @@ async function mm21Results(event, proj, headers) {
  * Switched on in the mymismo entry of projects.json: scan: true for /scan/*, photos: true for /photos/*. Both need the
  * attendee list (attendeeFeed) carrying each person's registration numbers (reg, CN-055).
  *
- * Who can scan (a MISMO Resources sign-in, MyMISMO given in People & Access, at admin or staff level, and not an
- * @mba.org address: MBA colleagues are members in MyMISMO and check people in only through a helper link):
- *   staff        also Summit HQ (or a platform administrator): check-in, Who I Met, Log a Touchpoint
- *   facilitator  also Meeting Trackers: check-in, Who I Met
+ * Who can scan (a MISMO Resources sign-in, MyMISMO or Meeting Trackers given in People & Access at admin or staff level,
+ * or a platform administrator; an @mba.org address only if it is a platform administrator: other MBA colleagues are members in
+ * MyMISMO and check people in only through a helper link). Platform administrators scan as staff, everyone else as a
+ * facilitator:
+ *   staff        a platform administrator: check-in, Who I Met, Log a Touchpoint
+ *   facilitator  everyone else allowed: check-in, Who I Met
  * No email address ever leaves here: a lookup gives name, title and company only.
  *
  *   GET  /mymismo/scan/me                                   -> { role, name }
@@ -4079,9 +4081,11 @@ async function mm17Staff(headers) {
   const acc = person.access || {}, admin = person.platformAdmin === true;
   const can = k => admin || ['admin', 'staff'].includes(normaliseRole(acc[k]));
   /* Jonna, Nov 28, 2026: only MISMO staff and facilitators scan; MBA colleagues (an @mba.org sign-in) are treated as members
-     in MyMISMO (Who I Met stays on their phone), and can still check people in through a helper link */
-  if (!can(MM_PROJECT) || /@mba\.org$/i.test(String(t.sub).trim())) return { error: respond(403, { error: 'NOT_ALLOWED', message: 'Scanning is for MISMO staff and facilitators.' }) };
-  const role = admin || can('summit-hq') ? 'staff' : can('meeting-trackers') ? 'facilitator' : '';
+     in MyMISMO (Who I Met stays on their phone), and can still check people in through a helper link.
+     Jonna, Dec 2, 2026: MISMO staff are the platform administrators (Perry among them, though his address is @mba.org);
+     everyone else with MyMISMO or Meeting Trackers at admin or staff level is a facilitator. Only staff log touchpoints. */
+  if (!(can(MM_PROJECT) || can('meeting-trackers')) || (!admin && /@mba\.org$/i.test(String(t.sub).trim()))) return { error: respond(403, { error: 'NOT_ALLOWED', message: 'Scanning is for MISMO staff and facilitators.' }) };
+  const role = admin ? 'staff' : 'facilitator';
   return { email: String(t.sub).toLowerCase(), name: mmStr(person.name || t.sub, 120), role };
 }
 function mm17Summit(v) { const s = mmStr(v, 31); return MM_SUMMIT.test(s) ? s : ''; }
