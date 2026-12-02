@@ -1,0 +1,56 @@
+name: Save Relay Checks
+
+# The save relay's own tests, on every change to its code (Perry, 2 Dec 2026). The relay runs in AWS and IT deploys it
+# from _dev/aws/index.mjs; these suites run it against stand-ins (no keys, no network, made-up records), so a broken
+# change fails here, where the Failure Watcher sees it, long before it reaches IT. Then the same checks again with
+# MyMISMO's S3 store switched on.
+
+on:
+  push:
+    branches: [main, test]
+    paths: ['_dev/aws/**', '.github/workflows/save-relay-checks.yml']
+  pull_request:
+    paths: ['_dev/aws/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: _dev/aws
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: The relay is valid JavaScript
+        run: node --check index.mjs
+
+      - name: Every relay suite
+        run: |
+          fail=0; total=0
+          for t in test-*.mjs; do
+            out=$(timeout 300 node "$t" 2>&1) && code=0 || code=$?
+            pass=$(printf '%s\n' "$out" | grep -c '^PASS' || true)
+            bad=$(printf '%s\n' "$out" | grep -c '^FAIL' || true)
+            total=$((total+pass))
+            if [ $code -ne 0 ] || [ "$bad" -gt 0 ]; then
+              fail=$((fail+1)); echo "::error title=$t::$bad checks failed (exit $code)"
+              printf '%s\n' "$out" | grep -E '^FAIL|Error' | head -20
+            fi
+          done
+          echo "$(ls test-*.mjs | wc -l) suites, $total checks passed, $fail suites failing" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$fail" -eq 0 ]
+
+      - name: The same checks with MyMISMO's S3 store on
+        run: timeout 600 node run-suites-in-s3.mjs
+
+      - name: The fingerprint IT would see
+        run: |
+          python3 -c "import hashlib,re; t=open('index.mjs',encoding='utf-8').read(); print('Fingerprint: ' + hashlib.sha256(re.sub(r'\s+$','',t.replace('\r\n','\n')).encode()).hexdigest())" | tee -a "$GITHUB_STEP_SUMMARY"
