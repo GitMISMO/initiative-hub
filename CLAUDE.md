@@ -337,6 +337,10 @@ one step with `git push origin test:main` (keep `test` level with `main` afterwa
 on main, or run Publish by hand with `live_ref` set to the last good commit. The workflow checks both addresses answer and
 that the guard is only on the test copy. `*.md`, `_dev/`, `.github/` and hidden files are no longer published.
 
+**The relay's GitHub checks (Perry, 2 Dec 2026):** `Save Relay Checks` runs every suite on each change to `_dev/aws`;
+`Save Relay Health` checks the live relay every 30 minutes (reading only). After each deploy, move the new fingerprint
+from "pending" to "live" in `_dev/aws/LIVE.json` (and put the next frozen request in "pending"), or the health check
+fails. Their failures reach Perry's Claude as Change Notices; Perry wants to be asked before any fix.
 **Request 12 is FROZEN (30 Nov 2026): `bfe4081`, fingerprint `f7b07f13…`, 39 suites and 1,436 checks passing, plus
 `run-suites-in-s3.mjs`. The IT document (`make12.js`) has the whole setup: S3 bucket and policy, six environment variables
 (MYMISMO_GITHUB_TOKEN and the two MEDIA_SIGNUPS values sent separately), the VAPID key command, the code, two EventBridge
