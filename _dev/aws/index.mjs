@@ -5415,7 +5415,9 @@ export function __resetMyMismo15() { mm15BankCache.at = 0; mm15BankCache.value =
  * everything but /version (which reveals nothing and is what the health check and the Monday report read).
  *   EDGE_SECRET       unset: nothing here changes anything. Set: requests carrying it are "through the edge".
  *   EDGE_ENFORCE      "1": refuse requests that are not through the edge (403 EDGE). Anything else: log only.
- *   TURNSTILE_SECRET  Cloudflare Turnstile's secret key, set by IT. A public form checks the token only when its
+ *   TURNSTILE_SECRET_KEY  Cloudflare Turnstile's secret key, which IT set on Nov 30 under this name (Marlon Dyer; the
+ *                     older name TURNSTILE_SECRET is still read). The token must also come back for one of
+ *                     TURNSTILE_HOSTNAMES (default resources.mismo.org, where IT limited the site key). A public form checks the token only when its
  *                     project in projects.json says "turnstile": true, so each form is switched on once it shows the
  *                     widget, never before. /ideas/attach needs no token: it takes the one-time ticket /ideas/submit gives.
  * The real caller address matters: the public forms allow a few sends an hour per address and MyMISMO 600 an hour, and
@@ -5439,7 +5441,7 @@ function callerIp(event) {
 }
 const TURNSTILE_ROUTES = ['/suggestions/submit', '/helpdesk/submit', '/agreements/submit', '/ideas/submit', '/signups/submit'];
 async function turnstileCheck(event, proj, subPath, headers) {
-  const secret = process.env.TURNSTILE_SECRET || '';
+  const secret = process.env.TURNSTILE_SECRET_KEY || process.env.TURNSTILE_SECRET || '';
   if (!secret || !proj || proj.turnstile !== true || TURNSTILE_ROUTES.indexOf(subPath) < 0) return null;
   const token = String(headers['x-turnstile-token'] || '');
   if (!token || token.length > 2048) return respond(403, { error: 'CHECK_NEEDED', message: 'Please finish the quick check on the form, then send it again.' });
@@ -5448,7 +5450,9 @@ async function turnstileCheck(event, proj, subPath, headers) {
     const ip = callerIp(event); if (ip !== 'unknown') body.set('remoteip', ip);
     const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body, signal: AbortSignal.timeout(8000) });
     const j = await r.json().catch(() => ({}));
-    if (j && j.success === true) return null;
+    const hosts = String(process.env.TURNSTILE_HOSTNAMES || 'resources.mismo.org').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+    if (j && j.success === true && hosts.indexOf(String(j.hostname || '').toLowerCase()) >= 0) return null;
+    if (j && j.success === true) console.warn(`turnstile: token for another site (${j.hostname || 'none'}) on ${proj.key}${subPath}`);
     console.warn(`turnstile: refused on ${proj.key}${subPath} (${(j && j['error-codes'] || []).join(',') || r.status})`);
     return respond(403, { error: 'CHECK_FAILED', message: 'The quick check on the form didn’t go through. Please do it again and send the form.' });
   } catch (e) {
