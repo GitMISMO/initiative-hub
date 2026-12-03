@@ -394,6 +394,8 @@ async function projectConfig(key) {
    * Relay request 10 (Perry, 2 Nov 2026). 'askMaxTokens' lets one tool's Ask answers run longer than the shared cap
    * (ASK_MAX_TOKENS): a whole number from 1,000 to 16,000, anything else ignored. MMS sets 8,000 for its IM Pre-Review
    * (12 rows an answer, 4 at a time), whose answers were being cut short. Only that tool's answers change.
+   * Relay request 12 (Jonna, Dec 3, 2026). 'turnstile': true makes this project's public form send a Cloudflare
+   * Turnstile token, checked when TURNSTILE_SECRET is set (see CLOUDFLARE IN FRONT). Off unless exactly true.
    * Relay request 11 (Perry, 13 Nov 2026). 'formOrigins' lists the other websites a project's public form may be sent
    * from, besides the project's own origin, as the forms move onto mismo.org's own pages (collaborate.mismo.org until the
    * site moves to www.mismo.org). Only the routes in FORM_ROUTES read it, with their preflights: glossary-data's Suggest a
@@ -413,7 +415,7 @@ async function projectConfig(key) {
       if (DASHBOARD_ID.test(file) && Array.isArray(all)) membersOnly[file] = all.filter(e => typeof e === 'string' && e.includes('@')).map(e => e.trim().toLowerCase());
     }
   }
-  return { key, repo: p.repo, branch: p.branch || 'main', origin: p.origin, writable, readable, ask: p.ask === true, askMaxTokens: askTokensOf(p.askMaxTokens), guestLinks: p.guestLinks === true, groupPolls: p.groupPolls === true, formOrigins, membersOnly, history: p.history === true,
+  return { key, repo: p.repo, branch: p.branch || 'main', origin: p.origin, writable, readable, ask: p.ask === true, askMaxTokens: askTokensOf(p.askMaxTokens), guestLinks: p.guestLinks === true, turnstile: p.turnstile === true, groupPolls: p.groupPolls === true, formOrigins, membersOnly, history: p.history === true,
     checks: ['log', 'enforce', 'off'].includes(p.checks) ? p.checks : 'log', askPerDay: Number(p.askPerDay) >= 1 ? Math.floor(Number(p.askPerDay)) : 60,
     signupForms: Array.isArray(p.signupForms) ? p.signupForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)) : null };
 }
@@ -1085,7 +1087,7 @@ function corsHeaders(origin) {
     // page reports a generic network failure instead of the real reason.
     'Access-Control-Allow-Origin': origin || lastKnownOrigin || 'null',
     'Access-Control-Allow-Methods': 'GET, PUT, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Facilitator-Key, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Facilitator-Key, Authorization, X-Turnstile-Token',
     'Access-Control-Max-Age': '600',
     'Vary': 'Origin'
   };
@@ -1990,7 +1992,7 @@ const parsed = parseBody(event); if (parsed.error) return parsed.error;
 const b = parsed.body || {}, now = Date.now();
 const started = Number(b.startedAt);
 if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < HD_MIN_MS) return respond(200, { ok: true, reference: null }); /* a robot: as if accepted, kept nowhere */
-const ip = (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+const ip = callerIp(event);
 const { s, file, problems } = cleanHelp(b);
 if (problems.length) return respond(400, { error: 'INVALID', problems });
 if (!hdAllowed(ip, now)) return respond(429, { error: 'TOO_MANY', message: 'A few requests have just come from here. Please try again in an hour, or email linksupport@mismo.org.' });
@@ -2105,7 +2107,7 @@ async function agreementSubmit(event, proj, headers) {
   const b = parsed.body || {}, now = Date.now();
   const started = Number(b.startedAt);
   if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < AGR_MIN_MS) return respond(200, { ok: true, reference: null });   /* a robot: as if accepted, kept nowhere */
-  const ip = (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+  const ip = callerIp(event);
   const { s, problems } = cleanAgreement(b);
   if (problems.length) return respond(400, { error: 'INVALID', problems });
   if (!agrAllowed(ip, now)) return respond(429, { error: 'TOO_MANY', message: 'A few agreements have just been signed from here. Please try again in an hour, or email info@mismo.org.' });
@@ -2202,7 +2204,7 @@ async function ideaSubmit(event, proj, headers) {
   const b = parsed.body || {}, now = Date.now();
   const started = Number(b.startedAt);
   if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < IDEA_MIN_MS) return respond(200, { ok: true, reference: null });   /* a robot: as if accepted, kept nowhere */
-  const ip = (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+  const ip = callerIp(event);
   const { idea, problems } = cleanIdea(b);
   if (problems.length) return respond(400, { error: 'INVALID', problems });
   if (!ideaAllowed(ip, now)) return respond(429, { error: 'TOO_MANY', message: 'A few ideas have just been sent from here. Please try again in an hour, or email MISMO directly.' });
@@ -2351,7 +2353,7 @@ async function suggestionSubmit(event, proj, headers) {
   const parsed = parseBody(event); if (parsed.error) return parsed.error;
   const b = parsed.body || {}, now = Date.now(), started = Number(b.startedAt);
   if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < IDEA_MIN_MS) return respond(200, { ok: true, reference: null });   /* a robot: as if accepted, kept nowhere */
-  const ip = (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+  const ip = callerIp(event);
   const { s, problems } = cleanSuggestion(b);
   if (problems.length) return respond(400, { error: 'INVALID', problems });
   if (!sugAllowed(ip, now)) return respond(429, { error: 'TOO_MANY', message: 'A few suggestions have just been sent from here. Please try again in an hour, or email MISMO directly.' });
@@ -2749,7 +2751,7 @@ async function signupsSubmit(event, proj, headers) {
   const forms = proj.signupForms && proj.signupForms.length ? proj.signupForms : SU_FORMS;
   if (typeof b.form !== 'string' || !forms.includes(b.form)) return respond(400, { error: 'FORM', message: 'That form isn’t one this takes.' });
   if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < SU_MIN_MS) return respond(200, { ok: true });   /* a robot: as if accepted, sent nowhere */
-  const ip = (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+  const ip = callerIp(event);
   const mine = (suSeen.get(ip) || []).filter(t => now - t < 3_600_000); suAll = suAll.filter(t => now - t < 3_600_000);
   if (mine.length >= SU_PER_IP || suAll.length >= SU_ALL) return respond(429, { error: 'RATE_LIMITED', message: 'Too many just now. Please try again in a little while.' });
   mine.push(now); suSeen.set(ip, mine); suAll.push(now);
@@ -2908,7 +2910,7 @@ function schedFind(file, r, g) {
   return { req, guest };
 }
 function schedStatus(req) { return req.status === 'cancelled' ? 'cancelled' : req.status === 'booked' ? 'booked' : 'open'; }
-const schedIp = event => (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+const schedIp = event => callerIp(event);
 function schedPre(event, proj, headers, kind) {
   if (headers['origin'] !== proj.origin) return { error: respond(403, { error: 'ORIGIN', message: 'This page only works from MISMO’s own site.' }) };
   if (String(event.body || '').length > SCHED_MAX_BYTES) return { error: respond(413, { error: 'TOO_LARGE' }) };
@@ -3062,7 +3064,7 @@ function gpFind(pollsFile, votesFile, b) {
   if (!ok) return null;
   return { poll, voters, voterId, inviteeId };
 }
-const gpIp = event => (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+const gpIp = event => callerIp(event);
 function gpPre(event, proj, headers, kind) {
   if (headers['origin'] !== proj.origin) return { error: respond(403, { error: 'ORIGIN', message: 'This page only works from MISMO’s own site.' }) };
   if (String(event.body || '').length > GP_MAX_BYTES) return { error: respond(413, { error: 'TOO_LARGE' }) };
@@ -3283,7 +3285,7 @@ const mmSecret = () => createHmac('sha256', process.env.AUTH_SECRET || '').updat
 const mmIdOf = (summit, email) => createHash('sha256').update(`mymismo:${summit}:${email}`).digest('hex').slice(0, 16);
 const mmHash = code => createHash('sha256').update('mymismo-code:' + String(code)).digest('hex');
 const mmStr = (v, max) => String(v ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\r\n?/g, '\n').trim().slice(0, max);
-const mmIp = event => (event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+const mmIp = event => callerIp(event);
 const mmEmailOk = e => /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(e);
 const mmPeoplePath = s => `att/${s}/people.json`, mmMsgPath = s => `att/${s}/messages.json`;
 const mmThreadId = (a, b) => [a, b].sort().join('-');
@@ -5405,6 +5407,56 @@ export function __resetMyMismo15() { mm15BankCache.at = 0; mm15BankCache.value =
 
 
 
+/* ---- CLOUDFLARE IN FRONT (relay request 12, Jonna, Dec 3, 2026; Marlon Dyer, MBA IT) -------------------------------
+ * The relay gets its own mismo.org address behind MBA's Cloudflare (rate limits, bot protection). Cloudflare adds
+ * X-MISMO-Edge (the value IT also puts in EDGE_SECRET) and X-Client-IP (the caller's real address) to every request.
+ * Jonna's order (Nov 30): IT sets up the address; the relay LOGS what did not come through Cloudflare without refusing
+ * it; the apps move to the new address; once the log is quiet, IT sets EDGE_ENFORCE=1 and the old AWS address refuses
+ * everything but /version (which reveals nothing and is what the health check and the Monday report read).
+ *   EDGE_SECRET       unset: nothing here changes anything. Set: requests carrying it are "through the edge".
+ *   EDGE_ENFORCE      "1": refuse requests that are not through the edge (403 EDGE). Anything else: log only.
+ *   TURNSTILE_SECRET  Cloudflare Turnstile's secret key, set by IT. A public form checks the token only when its
+ *                     project in projects.json says "turnstile": true, so each form is switched on once it shows the
+ *                     widget, never before. /ideas/attach needs no token: it takes the one-time ticket /ideas/submit gives.
+ * The real caller address matters: the public forms allow a few sends an hour per address and MyMISMO 600 an hour, and
+ * the help desk and agreements keep the address. Behind Cloudflare every caller would otherwise look like Cloudflare.
+ * X-Client-IP is believed only when the edge header matches, so nobody can choose their own address by sending it. */
+let currentEdge = false;   // set per request in route()
+function edgeState(headers) {
+  const want = process.env.EDGE_SECRET || '';
+  if (!want) return 'off';
+  const got = String(headers['x-mismo-edge'] || '');
+  if (!got) return 'direct';
+  const a = createHash('sha256').update(got).digest(), b = createHash('sha256').update(want).digest();
+  return timingSafeEqual(a, b) ? 'edge' : 'direct';
+}
+function callerIp(event) {
+  const direct = (event && event.requestContext && event.requestContext.http && event.requestContext.http.sourceIp) || 'unknown';
+  if (!currentEdge) return direct;
+  const h = (event && event.headers) || {};
+  const v = String(h['x-client-ip'] || h['X-Client-IP'] || h['X-Client-Ip'] || '').trim();
+  return /^[0-9a-fA-F:.]{3,45}$/.test(v) ? v : direct;
+}
+const TURNSTILE_ROUTES = ['/suggestions/submit', '/helpdesk/submit', '/agreements/submit', '/ideas/submit', '/signups/submit'];
+async function turnstileCheck(event, proj, subPath, headers) {
+  const secret = process.env.TURNSTILE_SECRET || '';
+  if (!secret || !proj || proj.turnstile !== true || TURNSTILE_ROUTES.indexOf(subPath) < 0) return null;
+  const token = String(headers['x-turnstile-token'] || '');
+  if (!token || token.length > 2048) return respond(403, { error: 'CHECK_NEEDED', message: 'Please finish the quick check on the form, then send it again.' });
+  try {
+    const body = new URLSearchParams({ secret, response: token });
+    const ip = callerIp(event); if (ip !== 'unknown') body.set('remoteip', ip);
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body, signal: AbortSignal.timeout(8000) });
+    const j = await r.json().catch(() => ({}));
+    if (j && j.success === true) return null;
+    console.warn(`turnstile: refused on ${proj.key}${subPath} (${(j && j['error-codes'] || []).join(',') || r.status})`);
+    return respond(403, { error: 'CHECK_FAILED', message: 'The quick check on the form didn’t go through. Please do it again and send the form.' });
+  } catch (e) {
+    console.warn(`turnstile: could not reach Cloudflare (${e.message})`);
+    return respond(503, { error: 'CHECK_UNAVAILABLE', message: 'The form couldn’t be checked just now. Nothing was sent: please try again in a minute.' });
+  }
+}
+
 export async function handler(event, context) {
   try { return await route(event, context); }
   catch (e) {
@@ -5425,8 +5477,17 @@ async function route(event, context) {
   const method = (event.requestContext?.http?.method || 'GET').toUpperCase();
   const rawPath = event.rawPath || '/';
   const headers = Object.fromEntries(Object.entries(event.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+  event.headers = headers;   /* lower-case names from here on, whatever the address in front sends */
 
   responseOrigin = null;
+  const edge = edgeState(headers);   /* Cloudflare in front: see CLOUDFLARE IN FRONT above */
+  currentEdge = edge === 'edge';
+  const isVersion = method === 'GET' && (rawPath === '/version' || rawPath === '/version/');
+  if (edge === 'direct' && !isVersion) {
+    const enforce = process.env.EDGE_ENFORCE === '1';
+    console.warn(`edge: ${enforce ? 'refused' : 'allowed'} ${method} ${rawPath.split('/').slice(0, 3).join('/')} not through Cloudflare (origin ${headers['origin'] || 'none'})`);
+    if (enforce) return { statusCode: 403, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, body: JSON.stringify({ error: 'EDGE' }) };
+  }
 
   // Every path starts with the project key. One lookup decides repo, branch and origin.
   const projMatch = rawPath.match(/^\/([a-z0-9-]+)(\/.*)?$/);
@@ -5458,6 +5519,18 @@ async function route(event, context) {
   }
 
   if (method === 'OPTIONS') return { statusCode: 204, headers: corsHeaders(responseOrigin), body: '' };
+
+  /* Someone opening the relay's address itself in a browser goes to the website, not an error (Jonna, Nov 30, 2026).
+   * Only for an address that names no tool, so no route a page or link uses changes. */
+  if ((method === 'GET' || method === 'HEAD') && !proj && /text\/html/i.test(String(headers['accept'] || ''))) {
+    return { statusCode: 302, headers: { Location: 'https://www.mismo.org/', 'Cache-Control': 'no-store' }, body: '' };
+  }
+
+  /* Turnstile on the public forms, per project once switched on (see CLOUDFLARE IN FRONT) */
+  if (method === 'POST' && TURNSTILE_ROUTES.indexOf(subPath) >= 0) {
+    const refused = await turnstileCheck(event, proj, subPath, headers);
+    if (refused) return refused;
+  }
 
   /* POST /{project}/auth/login  { email, password } -> { token, name, role, expiresAt }
    *
