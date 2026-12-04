@@ -5,7 +5,7 @@
   "requests": "One: a code update",
   "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
   "neededBy": "Before the Winter Summit, January 11, 2027",
-  "intro": "A small update to the save relay, after request 12. It reads the Turnstile secret under the name you gave it (TURNSTILE_SECRET_KEY) and checks that each Turnstile token was issued for resources.mismo.org, as you asked on Nov 30. About 5 minutes.",
+  "intro": "A small update to the save relay, after request 12. It reads the Turnstile secret under the name you gave it (TURNSTILE_SECRET_KEY) and checks that each Turnstile token was issued for resources.mismo.org, as you asked on Nov 30. It also adds four public routes for MISMO Link's subscription pages on resources.mismo.org, with the same protections as its help form. Nothing new to set up. About 5 minutes.",
   "steps": [
     {
       "heading": "Replace the code",
@@ -20,8 +20,8 @@
       ]
     }
   ],
-  "enables": "Turnstile checks on MISMO's public forms, using the secret you set, and only for tokens issued for resources.mismo.org.",
-  "reaches": "Nothing new: the same repositories and Cloudflare's siteverify address as request 12.",
+  "enables": "Turnstile checks on MISMO's public forms, using the secret you set, and only for tokens issued for resources.mismo.org; and MISMO Link's subscription application and company portal pages.",
+  "reaches": "Nothing new: the same repositories (MISMO Link's data repository, as its help form already does) and Cloudflare's siteverify address as request 12.",
   "verifyAfter": "",
   "rollbackAlso": "",
   "rollbackAfter": "",
