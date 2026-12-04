@@ -403,6 +403,9 @@ async function projectConfig(key) {
    * 2026), and no route behind a sign-in; every other route keeps the one origin. Each entry is an https address with no
    * path and no trailing slash, at most 5; anything else is ignored. Absent means the project's own site only, as before,
    * so it ships switched off and is turned on, or changed when the site moves, by a reviewed commit to projects.json.
+   * Relay request 14 (Jonna, Dec 4, 2026). 'passForms' lists the public forms that send straight to a Power Automate flow
+   * and get a form pass first (see FORM PASSES): form names, lowercase letters, digits and dashes. Absent or empty, the
+   * pass routes answer 404 for the project, so it ships switched off and is turned on by a reviewed commit.
    * Relay request 12 (Jonna, Nov 2026). 'groupPolls': true switches on Huddle's respondent routes (see HUDDLE).
    * Off unless exactly true, and only for the huddle project. */
   const formOrigins = Array.isArray(p.formOrigins)
@@ -417,12 +420,14 @@ async function projectConfig(key) {
   }
   return { key, repo: p.repo, branch: p.branch || 'main', origin: p.origin, writable, readable, ask: p.ask === true, askMaxTokens: askTokensOf(p.askMaxTokens), guestLinks: p.guestLinks === true, turnstile: p.turnstile === true, groupPolls: p.groupPolls === true, formOrigins, membersOnly, history: p.history === true,
     checks: ['log', 'enforce', 'off'].includes(p.checks) ? p.checks : 'log', askPerDay: Number(p.askPerDay) >= 1 ? Math.floor(Number(p.askPerDay)) : 60,
-    signupForms: Array.isArray(p.signupForms) ? p.signupForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)) : null };
+    signupForms: Array.isArray(p.signupForms) ? p.signupForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)) : null,
+    passForms: Array.isArray(p.passForms) ? p.passForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)).slice(0, 60) : [] };
 }
 
 /* Relay request 11: the public forms that may be sent from a website the project lists in formOrigins. */
 const FORM_ROUTES = { 'glossary-data': ['/suggestions/submit'], 'hub-requests': ['/ideas/submit', '/ideas/attach'], 'marketing-hq': ['/signups/submit'] };
 function fromListedSite(proj, subPath, origin) {
+  if (proj && proj.passForms && proj.passForms.length && subPath === '/forms/pass') return !!origin && proj.formOrigins.includes(origin);   /* relay request 14 */
   return !!proj && !!origin && (FORM_ROUTES[proj.key] || []).includes(subPath) && proj.formOrigins.includes(origin);
 }
 
@@ -5439,7 +5444,7 @@ function callerIp(event) {
   const v = String(h['x-client-ip'] || h['X-Client-IP'] || h['X-Client-Ip'] || '').trim();
   return /^[0-9a-fA-F:.]{3,45}$/.test(v) ? v : direct;
 }
-const TURNSTILE_ROUTES = ['/suggestions/submit', '/helpdesk/submit', '/agreements/submit', '/ideas/submit', '/signups/submit'];
+const TURNSTILE_ROUTES = ['/suggestions/submit', '/helpdesk/submit', '/agreements/submit', '/ideas/submit', '/signups/submit', '/forms/pass'];
 async function turnstileCheck(event, proj, subPath, headers) {
   const secret = process.env.TURNSTILE_SECRET_KEY || process.env.TURNSTILE_SECRET || '';
   if (!secret || !proj || proj.turnstile !== true || TURNSTILE_ROUTES.indexOf(subPath) < 0) return null;
@@ -5459,6 +5464,60 @@ async function turnstileCheck(event, proj, subPath, headers) {
     console.warn(`turnstile: could not reach Cloudflare (${e.message})`);
     return respond(503, { error: 'CHECK_UNAVAILABLE', message: 'The form couldn’t be checked just now. Nothing was sent: please try again in a minute.' });
   }
+}
+
+/* =====================================================================================
+ * FORM PASSES (relay request 14; Jonna, Dec 4, 2026)
+ * MISMO's other public forms (the certification applications, Comment, Points, FRAME, Schedule, Remediation, the
+ * membership application and the rest) send straight to their own Power Automate flows, some with up to 25 MB of
+ * attached files: more than the relay can carry (about 6 MB). So the relay doesn't carry them. It checks the person
+ * and hands the page a one-time form pass; the page sends the pass with the form to its flow as before; the flow's
+ * first step asks the relay whether the pass is good and stops if not. A robot that skips the check, or posts to the
+ * flow's address directly, has no pass.
+ *
+ *   POST /{project}/forms/pass        { form }            from the form's page: the Turnstile check (when the project
+ *        has "turnstile": true and the key is set), from the project's own site or its formOrigins, a form listed in
+ *        the project's passForms, 30 an hour per address and 2,000 an hour in all. Answers { pass, expiresAt }.
+ *   POST /{project}/forms/pass/check  { pass, form? }     from the flow (no browser, no sign-in). Answers 200
+ *        { ok: true, form } when the pass is genuine, unexpired (30 minutes), for a form the project still lists (and
+ *        the form named, when one is sent), and not already checked in this container; otherwise 403 PASS_BAD,
+ *        PASS_EXPIRED, PASS_FORM or PASS_USED. The flow only needs to look at the status code.
+ * A pass is signed with a key made from AUTH_SECRET, so nothing new needs setting up, and it names its project and form,
+ * so a pass for one form doesn't open another. It holds nothing about the person.
+ * ===================================================================================== */
+const FP_TTL_MS = 30 * 60_000, FP_PER_IP = 30, FP_ALL = 2000;
+const fpSeen = new Map(); let fpAll = []; const fpUsed = new Map();
+const fpKey = () => createHmac('sha256', String(process.env.AUTH_SECRET || '')).update('mismo-resources:form-pass-v1').digest();
+const fpSig = (proj, form, exp, nonce) => b64url(createHmac('sha256', fpKey()).update(`${proj}|${form}|${exp}|${nonce}`).digest());
+async function formPassIssue(event, proj, headers) {
+  const origin = headers['origin'];
+  if (origin !== proj.origin && !fromListedSite(proj, '/forms/pass', origin)) return respond(403, { error: 'ORIGIN', message: 'This form only works from MISMO’s own site.' });
+  if (!process.env.AUTH_SECRET) return respond(500, { error: 'NO_AUTH_SECRET' });
+  const parsed = parseBody(event, 4096); if (parsed.error) return parsed.error;
+  const form = parsed.body && parsed.body.form;
+  if (typeof form !== 'string' || !proj.passForms.includes(form)) return respond(400, { error: 'FORM', message: 'That form isn’t one this takes.' });
+  const now = Date.now(), ip = callerIp(event);
+  const mine = (fpSeen.get(ip) || []).filter(t => now - t < 3_600_000); fpAll = fpAll.filter(t => now - t < 3_600_000);
+  if (mine.length >= FP_PER_IP || fpAll.length >= FP_ALL) return respond(429, { error: 'RATE_LIMITED', message: 'Too many just now. Please try again in a little while.' });
+  mine.push(now); fpSeen.set(ip, mine); fpAll.push(now);
+  const exp = now + FP_TTL_MS, nonce = b64url(randomBytes(12));
+  return respond(200, { pass: `fp1.${form}.${exp}.${nonce}.${fpSig(proj.key, form, exp, nonce)}`, expiresAt: new Date(exp).toISOString() });
+}
+function formPassCheck(event, proj) {
+  if (!process.env.AUTH_SECRET) return respond(500, { error: 'NO_AUTH_SECRET' });
+  const parsed = parseBody(event, 4096); if (parsed.error) return parsed.error;
+  const b = parsed.body || {}, pass = typeof b.pass === 'string' ? b.pass : '';
+  const m = pass.match(/^fp1\.([a-z0-9-]{1,40})\.(\d{13})\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/);
+  if (!m) return respond(403, { error: 'PASS_BAD' });
+  const [, form, expS, nonce, sig] = m, exp = Number(expS), want = fpSig(proj.key, form, exp, nonce);
+  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return respond(403, { error: 'PASS_BAD' });
+  const now = Date.now();
+  if (exp < now || exp > now + FP_TTL_MS + 60_000) return respond(403, { error: 'PASS_EXPIRED' });
+  if (!proj.passForms.includes(form) || (b.form !== undefined && b.form !== form)) return respond(403, { error: 'PASS_FORM' });
+  for (const [k, t] of fpUsed) if (t < now) fpUsed.delete(k);
+  if (fpUsed.has(nonce)) return respond(403, { error: 'PASS_USED' });
+  fpUsed.set(nonce, exp);
+  return respond(200, { ok: true, form });
 }
 
 export async function handler(event, context) {
@@ -5552,6 +5611,10 @@ async function route(event, context) {
   if (method === 'POST' && subPath === '/agreements/submit') {   /* relay request 10: the MISMO Link AI beta signing pages, no sign-in */
     if (!proj || proj.key !== AGR_PROJECT) return respond(404, { error: 'NOT_FOUND' });
     return agreementSubmit(event, proj, headers);
+  }
+  if (method === 'POST' && (subPath === '/forms/pass' || subPath === '/forms/pass/check')) {   /* relay request 14: form passes */
+    if (!proj || !proj.passForms.length) return respond(404, { error: 'NOT_FOUND' });
+    return subPath === '/forms/pass' ? formPassIssue(event, proj, headers) : formPassCheck(event, proj);
   }
   if (method === 'POST' && subPath === '/signups/submit') {   /* relay request 13: MISMO Media's public forms, guarded */
     if (!proj || proj.key !== SU_PROJECT) return respond(404, { error: 'NOT_FOUND' });

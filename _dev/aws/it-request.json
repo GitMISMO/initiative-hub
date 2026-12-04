@@ -1,27 +1,27 @@
 {
   "about": "The IT request for the relay request now waiting for MBA IT (LIVE.json \"pending\"). make-it-doc.mjs turns it into the Word document Jonna sends Marlon (MBA IT); the Monday relay job in GitMISMO/mismo-connections runs it every Monday. The commit, fingerprint, date, rollback and links come from LIVE.json, never from here. When a change bundled into the pending request needs anything new set up on AWS (a setting, a schedule, a permission), add it here in the same commit. Plain words: IT reads this, not developers. `back ticks` mark code; **double stars** bold.",
-  "request": 13,
+  "request": 14,
   "requestedBy": "Jonna Critchley",
   "requests": "One: a code update",
   "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
   "neededBy": "Before the Winter Summit, January 11, 2027",
-  "intro": "A small update to the save relay, after request 12. It reads the Turnstile secret under the name you gave it (TURNSTILE_SECRET_KEY) and checks that each Turnstile token was issued for resources.mismo.org, as you asked on Nov 30. About 5 minutes.",
+  "intro": "A small update to the save relay, after request 13. It lets MISMO's other public forms (the certification applications, the membership application, Comment, Points and the rest) use the same Cloudflare check: the relay checks the person and gives the form a one-time pass, and each form's own Power Automate flow asks the relay whether the pass is good. Nothing new to set up. About 5 minutes.",
   "steps": [
     {
       "heading": "Replace the code",
       "replaceCode": true
     },
     {
-      "heading": "One tidy-up",
+      "heading": "Nothing else",
       "blocks": [
         {
-          "p": "Nothing new to add: TURNSTILE_SECRET_KEY is already set. If you also added **TURNSTILE_SECRET** for request 12, you can delete it once this is deployed (it held the same secret)."
+          "p": "No new settings, permissions or schedules. The passes are signed with the relay's existing AUTH_SECRET."
         }
       ]
     }
   ],
-  "enables": "Turnstile checks on MISMO's public forms, using the secret you set, and only for tokens issued for resources.mismo.org.",
-  "reaches": "Nothing new: the same repositories and Cloudflare's siteverify address as request 12.",
+  "enables": "The Cloudflare check on MISMO's public forms that send straight to Power Automate, including those with large attached files the relay can't carry.",
+  "reaches": "Nothing new: the same repositories and Cloudflare's siteverify address as requests 12 and 13. MISMO's Power Automate flows will call the relay's own address to check a pass.",
   "verifyAfter": "",
   "rollbackAlso": "",
   "rollbackAfter": "",
