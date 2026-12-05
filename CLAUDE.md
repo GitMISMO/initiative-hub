@@ -1437,3 +1437,7 @@ reasoning already discussed on model/effort selection (Sonnet for day-to-day
 work, Opus/Fable for architecture decisions, `opusplan` to combine both) and
 using the advisor tool or an adversarial review subagent as a second check on
 non-trivial changes before they ship.
+
+## For the Next Relay Request (after Request 14)
+
+Jonna (Dec 5, 2026): put these three questions for MBA IT in the next request's IT document (it-request.json), not in a separate email: (1) Are the relay's CloudWatch logs still kept 90 days? (2) Is a copy of the function's settings kept anywhere outside AWS, and where? (3) Does IT keep a backup of the Lambda itself beyond the code in GitHub? Put the answers into GitMISMO/mismo-connections relay-requests/RELAY-GUIDE.md.
