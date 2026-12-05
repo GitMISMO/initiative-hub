@@ -80,7 +80,7 @@
           "code": "node -e \"const c=require('crypto').createECDH('prime256v1');c.generateKeys();const k=c.getPrivateKey();const d=Buffer.concat([Buffer.alloc(32-k.length),k]);console.log('MYMISMO_VAPID_PUBLIC='+c.getPublicKey().toString('base64url'));console.log('MYMISMO_VAPID_PRIVATE='+d.toString('base64url'))\""
         },
         {
-          "p": "It's one line: copy it whole."
+          "p": "Copy all of it, from node to EOF, and paste it in one go."
         }
       ]
     },

@@ -32,6 +32,8 @@ if (fi > 0) {
   if (!H || H.notSent) { console.error('No document for that request.'); process.exit(6); }
   const base = H.fromCommit === 'current' ? JSON.parse(readFileSync(new URL('it-request.json', here), 'utf8'))
     : H.fromCommit ? JSON.parse(execFileSync('git', ['show', `${full(H.fromCommit)}:_dev/aws/it-request.json`], { encoding: 'utf8' })) : {};
+  /* Request 12 as sent said the key command was one line; it is now shown as a short script (see readable() below). */
+  for (const st of base.steps || []) for (const b of st.blocks || []) if (b.p === "It's one line: copy it whole.") b.p = 'Copy all of it, from node to EOF, and paste it in one go.';
   R = { ...base, ...Object.fromEntries(Object.entries(H).filter(([k]) => !['code', 'rollback', 'fromCommit'].includes(k))) };
   P = { request: H.request, commit: H.code, sha: full(H.code), fingerprint: fingerprint(codeAt(H.code)) };
   B = H.rollback ? { request: H.rollback.request, commit: H.rollback.commit, sha: full(H.rollback.commit), fingerprint: fingerprint(codeAt(H.rollback.commit)) } : null;
@@ -75,7 +77,18 @@ const step = (n, t) => new Paragraph({ spacing: { before: 260, after: 100 }, kee
   children: [new TextRun({ text: `Step ${n}`, bold: true, font: FONT, size: 18, color: NAVY_MID, allCaps: true, characterSpacing: 20 }),
     new TextRun({ text: '   ' + t, bold: true, font: FONT, size: 24, color: NAVY })] });
 /* code: one shaded box with a sky edge */
-const code = t => [new Table({ width: { size: 9360, type: WidthType.DXA }, columnWidths: [9360], rows: [new TableRow({ children: [new TableCell({
+/* Word can't wrap a line with no spaces, so a long one-line `node -e "..."` runs off the page (Jonna, Dec 5, 2026).
+ * Shown instead as the same script, one statement a line, run with a here-document: pasted into CloudShell it does
+ * exactly the same. Any other code line too long for the box stops the build rather than print cut off. */
+const CODE_MAX = 92;
+const readable = t => t.split('\n').map(l => {
+  const m = l.length > CODE_MAX && l.match(/^node -e "([^"`$\\]*)"$/);
+  return m ? ["node <<'EOF'", ...m[1].split(/;(?=\S)/).map(x => x.replace(/;$/, '') + ';'), 'EOF'].join('\n') : l;
+}).join('\n');
+const code = t0 => { const t = readable(t0), long = t.split('\n').find(l => l.length > CODE_MAX);
+  if (long) { console.error(`A code line is too long for the page (${long.length} characters; ${CODE_MAX} fit): ${long.slice(0, 60)}...`); process.exit(7); }
+  return codeBox(t); };
+const codeBox = t => [new Table({ width: { size: 9360, type: WidthType.DXA }, columnWidths: [9360], rows: [new TableRow({ children: [new TableCell({
   width: { size: 9360, type: WidthType.DXA }, shading: { type: ShadingType.CLEAR, fill: WASH2, color: 'auto' },
   borders: { top: line(RULE), bottom: line(RULE), right: line(RULE), left: { style: BorderStyle.SINGLE, size: 24, color: SKY } },
   margins: { top: 100, bottom: 100, left: 180, right: 140 },
