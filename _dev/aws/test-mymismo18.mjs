@@ -104,7 +104,8 @@ ok('the question bank, Trivia settings and news alerts are not moved', !S3.has('
 
 /* 5. the 15-minute copy to GitHub for Meeting Trackers and Member 360 */
 r = await handler({ mymismoMirror: true }); const c1 = mmGh().filter(w => w.includes(':scan/'));
-ok('the scheduled copy puts every scan/ file on GitHub', r.ok && r.copied >= 3 && c1.length === r.copied, r);
+/* since relay request 24 (Dec 5, 2026) the copy takes only check-ins and the touchpoint list; Who I Met notes stay in S3 */
+ok('the scheduled copy puts the check-ins on GitHub, and never Who I Met notes', r.ok && r.copied >= 1 && c1.length === r.copied && c1.some(w => w.includes('/checkins/')) && !c1.some(w => w.includes('/notes/')), r);
 ok('...and only scan/ files (profiles, codes and messages stay in S3)', mmGh().every(w => w.includes(':scan/')), mmGh());
 const ghCi = repo['Org/MyMismoData:' + c1.find(w => w.includes('/checkins/')).split(':')[1]];
 ok('the copy on GitHub is the same as the live one', ghCi && Object.keys(ghCi.at(-1).data.docs).length === 3, ghCi && ghCi.at(-1).data);

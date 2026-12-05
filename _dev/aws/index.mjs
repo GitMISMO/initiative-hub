@@ -556,7 +556,9 @@ function noteAllowance(res) {
  * once, so nothing is lost on the switch. Meeting Trackers and Member 360 read scan/ from GitHub, so a scheduled run
  * (EventBridge, every 15 minutes, input {"mymismoMirror": true}) copies the scan/ files that changed to GitHub.
  * With MYMISMO_BUCKET unset, nothing changes. */
-const MM18_HOT = /^(att\/|scan\/|photos\/|push\/(subs|alerts)\.json$|trivia\/(?!questions\.json$|settings\.json$))/;
+/* relay request 24 (Jonna, Dec 5, 2026, load test): the summit survey's answers too, so a room sending it at once never
+   waits on GitHub's save limit */
+const MM18_HOT = /^(att\/|scan\/|photos\/|survey\/|push\/(subs|alerts)\.json$|trivia\/(?!questions\.json$|settings\.json$))/;
 let mm18Repo = '', mm18S3 = null;
 function mm18IsHot(repo, path) { return !!(process.env.MYMISMO_BUCKET && mm18Repo && repo === mm18Repo && MM18_HOT.test(path)); }
 /* In S3, the files everyone writes at once are split one per person (sign-in codes, Trivia boards in play), so two
@@ -618,23 +620,37 @@ async function mm18ListDir(repo, branch, dir) {
   return s3.concat(gh.filter(f => !have.has(f.name)).map(f => ({ name: f.name, sha: null })));   /* files not moved yet */
 }
 /* the scheduled copy of scan/ to GitHub, for Meeting Trackers and Member 360: only files changed since the last copy */
-async function mm18Mirror() {
+/* relay request 24 (Jonna, Dec 5, 2026, load test with 112 scanners): the copy takes only what other systems read on
+ * GitHub (check-ins, and the touchpoint list), never anyone's Who I Met notes; it copies the files that have waited
+ * longest first, at most MM24_MIRROR_MAX a run (inside MyMISMO's hourly share of GitHub saves), stops in time for the
+ * function's timeout, and records each copy as it goes, so a run that is cut short never repeats work. Was: every
+ * changed scan/ file in one go, which with 100+ scanners took about 2 minutes and 125 saves a run. */
+const MM24_MIRROR_MAX = 50, MM24_MIRROR_MS = 14_000;
+const mm24Mirrored = name => /^[^/]+\/(checkins\/[a-f0-9]{20}\.json|touchpoints\.json)$/.test(name);
+async function mm18Mirror(context) {
   if (!process.env.MYMISMO_BUCKET) return { ok: true, skipped: 'no bucket' };
   const proj = await projectConfig(MM_PROJECT).catch(() => null); if (!proj || !proj.repo) return { ok: false, error: 'NO_PROJECT' };
   mm18Repo = proj.repo; MM_OWN_REPOS.add('/repos/' + proj.repo + '/');
-  const st = await mm18Store(), branch = proj.branch || 'main';
-  const man = await st.get('mirror/manifest.json'), done = man.status === 200 ? (JSON.parse(man.body).files || {}) : {};
-  const files = (await st.list('scan/', true)).filter(f => /\.json$/.test(f.name) && done['scan/' + f.name] !== f.sha);
-  let copied = 0, failed = 0;
+  const st = await mm18Store(), branch = proj.branch || 'main', t0 = Date.now();
+  const left = () => Math.min(MM24_MIRROR_MS - (Date.now() - t0), context && typeof context.getRemainingTimeInMillis === 'function' ? context.getRemainingTimeInMillis() - 4000 : Infinity);
+  let man = await st.get('mirror/manifest.json');
+  const m0 = man.status === 200 ? JSON.parse(man.body) : {}, done = m0.files || {}, when = m0.when || {};
+  let etag = man.status === 200 ? man.etag : null;
+  const keep = async () => { const w = await st.put('mirror/manifest.json', JSON.stringify({ at: Date.now(), files: done, when }), etag).catch(() => ({ status: 502 })); if (w.status === 200) etag = w.etag; return w.status === 200; };
+  const files = (await st.list('scan/', true)).filter(f => mm24Mirrored(f.name) && done['scan/' + f.name] !== f.sha)
+    .sort((a, b) => (when['scan/' + a.name] || 0) - (when['scan/' + b.name] || 0));   /* the longest wait first */
+  let copied = 0, failed = 0, n = 0;
   for (const f of files) {
+    if (copied >= MM24_MIRROR_MAX || left() < 2500) break;
     const path = 'scan/' + f.name, r = await st.get(path); if (r.status !== 200) { failed++; continue; }
     const gh = await readFileGitHub(proj.repo, branch, path);
-    if (gh.status === 200 && JSON.stringify(gh.data) === JSON.stringify(JSON.parse(r.body))) { done[path] = f.sha; continue; }
+    if (gh.status === 200 && JSON.stringify(gh.data) === JSON.stringify(JSON.parse(r.body))) { done[path] = f.sha; when[path] = Date.now(); continue; }
     const { status } = await github('PUT', `/repos/${proj.repo}/contents/${path}`, { message: 'MyMISMO: copy of the live file for Meeting Trackers and Member 360', content: Buffer.from(r.body, 'utf8').toString('base64'), branch, sha: gh.sha || undefined });
-    if (status === 200 || status === 201) { done[path] = f.sha; copied++; } else failed++;
+    if (status === 200 || status === 201) { done[path] = f.sha; when[path] = Date.now(); copied++; if (++n % 10 === 0) await keep(); } else failed++;
   }
-  await st.put('mirror/manifest.json', JSON.stringify({ at: Date.now(), files: done }), man.status === 200 ? man.etag : null);
-  return { ok: failed === 0, copied, failed };
+  await keep();
+  const waiting = files.filter(f => done['scan/' + f.name] !== f.sha).length;
+  return { ok: failed === 0, copied, failed, waiting };
 }
 
 /* MyMISMO's own GitHub account (relay request 17, load test Nov 27, 2026). A summit with hundreds of people on MyMISMO
@@ -3779,7 +3795,9 @@ async function mmReady(proj) {
  * ===================================================================================== */
 const MM14_SUBS = 'push/subs.json', MM14_ALERTS = 'push/alerts.json';
 const MM14_PUSH_HOSTS = /^https:\/\/(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9.-]*\.push\.apple\.com|web\.push\.apple\.com|[a-z0-9.-]*\.notify\.windows\.com|[a-z0-9.-]*\.push\.services\.mozilla\.com)\//;
-const MM14_LIMITS = { sub: 600, send: 30, have: 600, slides: 600 };   /* sub: per address, and a hotel is one address */
+/* relay request 24 (Jonna, Dec 5, 2026, load test): a summit's wifi is one address for hundreds of phones, so the per-address
+   limits are sized for a whole room (was sub 600, have 600 an hour) */
+const MM14_LIMITS = { sub: 6000, send: 30, have: 12000, slides: 600 };   /* sub: per address, and a hotel is one address */
 const mm14b64u = b => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const mm14unb64u = s => Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
 const mm14key = endpoint => createHash('sha256').update('mymismo-push:' + endpoint).digest('hex').slice(0, 16);
@@ -4162,9 +4180,11 @@ async function mm21Answer(event, proj, headers) {
   const raw = (await projects())[MM_PROJECT]; if (!raw || raw.survey !== true) return respond(404, { error: 'NOT_FOUND' });
   const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
   const b = pre.body, now = Date.now();
-  if (!mmAllowed('survey', mmIp(event), 120, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
   const summit = mmStr(b.summit, 31), survey = MM21_SURVEYS.includes(b.survey) ? b.survey : '', device = String(b.device || '');
   if (!MM_SUMMIT.test(summit) || !survey || !MM21_DEVICE.test(device)) return respond(400, { error: 'INVALID' });
+  /* relay request 24 (load test): a whole room sends the survey from one wifi address, so the address may send many
+     (was 120 an hour, which turned away 80 of 200 people); each phone may send 10 an hour */
+  if (!mmAllowed('survey', mmIp(event), 6000, now) || !mmAllowed('survey-dev', device, 10, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
   const feed = await mmFeed(proj); if (feed.error) return respond(502, { error: 'UNAVAILABLE' });
   const s = feed.summits[summit]; if (!s) return respond(404, { error: 'NO_SUMMIT' });
   const first = Date.parse(s.first + 'T00:00:00Z'), last = Date.parse(s.last + 'T00:00:00Z');
@@ -4876,7 +4896,7 @@ export function __resetMyMismo14() { mm14slideCache.at = 0; mm14slideCache.value
  * asked for it (kind mymismo-trivia-code, through the same mail flow).
  * ===================================================================================== */
 const MM15 = { plays: 'trivia/plays.json', codes: 'trivia/codes.json', players: 'trivia/players.json', bank: 'trivia/questions.json', seen: 'trivia/seen.json' };
-const MM15_LIMITS = { code: 600, codeEmail: 3, codeAll: 1500, verify: 1500, round: 30, answer: 600, read: 600, champ: 120 };   /* per address: see MM_LIMITS */
+const MM15_LIMITS = { code: 600, codeEmail: 3, codeAll: 1500, verify: 1500, round: 30, answer: 600, read: 600, champ: 120, readAddr: 12000 };   /* relay request 24: readAddr, the leaderboard per address (a room on one wifi) */   /* per address: see MM_LIMITS */
 /* Jonna, Nov 25-26, 2026: Hard is played on the Board; the monthly leaderboard and Head to Head are both the Board */
 const MM15_NET_MS = 1000, MM15_PLAY_SECS = 20, MM15_PLAY_STALE = 86_400_000;
 /* relay request 16 (Jonna, Nov 26, 2026): a 3-minute round clock on the Board, then the Final Square: the category,
@@ -5179,7 +5199,7 @@ function mm15Rank(docs) {
 }
 async function mm15BoardRead(event, proj, headers) {
   if (headers['origin'] && headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
-  if (!mmAllowed('t-read', mmIp(event), MM15_LIMITS.read, Date.now())) return respond(429, { error: 'TOO_MANY' });
+  if (!mmAllowed('t-read-addr', mmIp(event), MM15_LIMITS.readAddr, Date.now())) return respond(429, { error: 'TOO_MANY' });
   const q = event.queryStringParameters || {}, month = q.month ? mmStr(q.month, 7) : mm15Month(Date.now());
   if (!MM15_MONTH.test(month)) return respond(400, { error: 'INVALID' });
   const r = await readFile(proj.repo, proj.branch || 'main', mm15Board(month)); if (r.status !== 200 && r.status !== 404) return mm15Busy();
@@ -5202,7 +5222,7 @@ async function mm15Finalists(proj, quarter) {
 }
 async function mm15Champ(event, proj, headers, raw) {
   if (headers['origin'] && headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
-  if (!mmAllowed('t-read', mmIp(event), MM15_LIMITS.read, Date.now())) return respond(429, { error: 'TOO_MANY' });
+  if (!mmAllowed('t-read-addr', mmIp(event), MM15_LIMITS.readAddr, Date.now())) return respond(429, { error: 'TOO_MANY' });
   const c = mm15ChampCfg(raw), now = Date.now(); if (!c) return respond(200, { set: false });
   const r = await readFile(proj.repo, proj.branch || 'main', mm15ChampPath(c.quarter)); if (r.status !== 200 && r.status !== 404) return mm15Busy();
   const fin = (r.data && Array.isArray(r.data.finalists)) ? r.data.finalists : await mm15Finalists(proj, c.quarter);
@@ -5850,7 +5870,7 @@ export async function handler(event, context) {
 
 async function route(event, context) {
   currentContext = context || null;
-  if (event && event.mymismoMirror === true && !event.requestContext) return mm18Mirror();   /* relay request 18: the schedule, never a web request */
+  if (event && event.mymismoMirror === true && !event.requestContext) return mm18Mirror(context);   /* relay request 18: the schedule, never a web request */
   if (event && event.mymismoWgRemind === true && !event.requestContext) return mm20Remind();   /* relay request 20: every 5 minutes, never a web request */
   const method = (event.requestContext?.http?.method || 'GET').toUpperCase();
   const rawPath = event.rawPath || '/';
