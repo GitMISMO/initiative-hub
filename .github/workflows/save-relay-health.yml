@@ -2,7 +2,7 @@ name: Save Relay Health
 
 # Is the live save relay answering, on a version we know, with the public forms open? (Perry, 2 Dec 2026)
 # Every 30 minutes, reading only: nothing is saved and no one is emailed. If it fails, the Failure Watcher sees it and
-# posts a Change Notice for Perry's Claude. _dev/aws/LIVE.json says which versions are fine to see.
+# posts a Change Notice for the Save relay (Jonna's since Dec 2, 2026). _dev/aws/LIVE.json says which versions are fine to see.
 
 on:
   schedule:

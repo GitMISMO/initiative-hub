@@ -2,7 +2,7 @@
  * Run every 30 minutes by .github/workflows/save-relay-health.yml, and by hand with: node _dev/aws/health-check.mjs
  * Reads only; nothing is saved and no one is emailed. Each check is tried 3 times, 20 seconds apart, so a passing
  * network blip isn't an alarm. A failure fails the job, which the Failure Watcher sees and turns into a Change Notice
- * for Perry's Claude. LIVE.json beside this file says which fingerprints are fine to see. */
+ * for the Save relay (Jonna's since Dec 2, 2026). LIVE.json beside this file says which fingerprints are fine to see. */
 import { readFileSync } from 'node:fs';
 const CFG = JSON.parse(readFileSync(new URL('./LIVE.json', import.meta.url), 'utf8'));
 const RESOURCES = 'https://resources.mismo.org', MISMO = 'https://collaborate.mismo.org';
