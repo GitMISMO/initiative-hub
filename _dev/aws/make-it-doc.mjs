@@ -146,7 +146,7 @@ body.push(h('If Something Goes Wrong'),
 const footer = new Footer({ children: [new Paragraph({ border: { top: { style: BorderStyle.SINGLE, size: 6, color: SKY, space: 6 } },
   tabStops: [{ type: TabStopType.RIGHT, position: 9360 }],
   children: [new TextRun({ text: `MISMO  ·  IT Request ${R.request}: Update the Save Relay`, font: FONT, size: 16, color: INK3 }),
-    new TextRun({ children: ['\tPage ', PageNumber.CURRENT, ' of ', PageNumber.TOTAL_PAGES], font: FONT, size: 16, color: INK3 })] })] });
+    ...['\tPage ', PageNumber.CURRENT, ' of ', PageNumber.TOTAL_PAGES].map(x => new TextRun({ children: [x], font: FONT, size: 16, color: INK3 }))] })] });
 const doc = new Document({ creator: R.requestedBy, title: `IT Request: Update the Save Relay (Request ${R.request})`,
   styles: { default: { document: { run: { font: FONT, size: 21, color: NAVY } } } }, numbering: { config: numbering },
   sections: [{ properties: { page: { size: { width: 12240, height: 15840 }, margin: { top: 1080, right: 1440, bottom: 1080, left: 1440 } } },
