@@ -37,7 +37,7 @@ globalThis.fetch = async (url, opts) => {
   if (url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
     const f = new URLSearchParams(String(opts.body)); verifies.push(Object.fromEntries(f));
     if (VERIFY.mode === 'down') throw new Error('connect ETIMEDOUT');
-    return { status: 200, ok: true, json: async () => (VERIFY.mode === 'ok' && f.get('response') === 'good-token' ? { success: true } : { success: false, 'error-codes': ['invalid-input-response'] }) };
+    return { status: 200, ok: true, json: async () => (VERIFY.mode === 'ok' && f.get('response') === 'good-token' ? { success: true, hostname: 'resources.mismo.org' } : f.get('response') === 'other-site' ? { success: true, hostname: 'example.com' } : { success: false, 'error-codes': ['invalid-input-response'] }) };
   }
   if (!String(url).startsWith('https://api.github.com/')) return stub(url, opts);
   ghCalls++; inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
@@ -65,7 +65,7 @@ const newProjects = extra => { put('Org/Config:projects.json', PROJECTS(extra));
 let r;
 
 /* 1. Before IT sets anything: exactly as today */
-delete process.env.EDGE_SECRET; delete process.env.EDGE_ENFORCE; delete process.env.TURNSTILE_SECRET;
+delete process.env.EDGE_SECRET; delete process.env.EDGE_ENFORCE; delete process.env.TURNSTILE_SECRET; delete process.env.TURNSTILE_SECRET_KEY;
 for (let i = 0; i < 3; i++) await req('glossary-data', '/suggestions/submit', { ip: '198.51.100.1', h: { 'x-client-ip': '192.0.2.' + (10 + i) }, body: term() });
 r = await req('glossary-data', '/suggestions/submit', { ip: '198.51.100.1', h: { 'x-client-ip': '192.0.2.99' }, body: term() });
 ok('no EDGE_SECRET: X-Client-IP is ignored, the limit is still per real address (4th from one address: 429)', r.statusCode === 429, r.statusCode);
@@ -119,7 +119,7 @@ r = await req(null, '/version', { m: 'GET', h: { accept: 'text/html' } });
 ok('/version opened in a browser still shows the fingerprint', r.statusCode === 200, r.statusCode);
 
 /* 5. Turnstile */
-process.env.TURNSTILE_SECRET = 'ts-secret';
+process.env.TURNSTILE_SECRET_KEY = 'ts-secret';   /* the name IT used (Marlon, Nov 30) */
 const ED = { 'x-mismo-edge': 'edge-value-from-it' };
 verifies.length = 0;
 r = await req('glossary-data', '/suggestions/submit', { ip: '172.70.3.1', h: { ...ED, 'x-client-ip': '192.0.2.150' }, body: term() });
@@ -133,6 +133,8 @@ const v = verifies[verifies.length - 1] || {};
 ok('...checked with Cloudflare with the secret, the token and the caller’s real address', v.secret === 'ts-secret' && v.response === 'good-token' && v.remoteip === '192.0.2.152', v);
 r = await req('glossary-data', '/suggestions/submit', { ip: '172.70.3.4', h: { ...ED, 'x-client-ip': '192.0.2.153', 'x-turnstile-token': 'bad-token' }, body: term() });
 ok('a token Cloudflare rejects: 403 CHECK_FAILED', r.statusCode === 403 && J(r).error === 'CHECK_FAILED', { s: r.statusCode, b: J(r) });
+r = await req('glossary-data', '/suggestions/submit', { ip: '172.70.3.9', h: { ...ED, 'x-client-ip': '192.0.2.158', 'x-turnstile-token': 'other-site' }, body: term() });
+ok('a good token issued for another site (not resources.mismo.org): 403 CHECK_FAILED', r.statusCode === 403 && J(r).error === 'CHECK_FAILED', { s: r.statusCode, b: J(r) });
 VERIFY.mode = 'down';
 r = await req('glossary-data', '/suggestions/submit', { ip: '172.70.3.5', h: { ...ED, 'x-client-ip': '192.0.2.154', 'x-turnstile-token': 'good-token' }, body: term() });
 ok('Cloudflare can’t be reached: 503 CHECK_UNAVAILABLE, nothing sent (never let through unchecked)', r.statusCode === 503 && J(r).error === 'CHECK_UNAVAILABLE', { s: r.statusCode, b: J(r) });
@@ -143,7 +145,7 @@ r = await req('hub-requests', '/ideas/submit', { ip: '172.70.3.7', h: { ...ED, '
 ok('/ideas/submit asks for one once its project is switched on', r.statusCode === 403 && J(r).error === 'CHECK_NEEDED', { s: r.statusCode, b: J(r) });
 r = await req('glossary-data', '/suggestions/submit', { m: 'OPTIONS', h: ED });
 ok('the preflight lets a form send X-Turnstile-Token', /X-Turnstile-Token/.test((r.headers || {})['Access-Control-Allow-Headers'] || ''), r.headers);
-delete process.env.TURNSTILE_SECRET;
+delete process.env.TURNSTILE_SECRET_KEY;
 r = await req('glossary-data', '/suggestions/submit', { ip: '172.70.3.8', h: { ...ED, 'x-client-ip': '192.0.2.157' }, body: term() });
 ok('switched on but no TURNSTILE_SECRET on the relay: no check, works as today', r.statusCode === 200, r.statusCode);
 

@@ -403,6 +403,9 @@ async function projectConfig(key) {
    * 2026), and no route behind a sign-in; every other route keeps the one origin. Each entry is an https address with no
    * path and no trailing slash, at most 5; anything else is ignored. Absent means the project's own site only, as before,
    * so it ships switched off and is turned on, or changed when the site moves, by a reviewed commit to projects.json.
+   * Relay request 14 (Jonna, Dec 4, 2026). 'passForms' lists the public forms that send straight to a Power Automate flow
+   * and get a form pass first (see FORM PASSES): form names, lowercase letters, digits and dashes. Absent or empty, the
+   * pass routes answer 404 for the project, so it ships switched off and is turned on by a reviewed commit.
    * Relay request 12 (Jonna, Nov 2026). 'groupPolls': true switches on Huddle's respondent routes (see HUDDLE).
    * Off unless exactly true, and only for the huddle project. */
   const formOrigins = Array.isArray(p.formOrigins)
@@ -417,12 +420,14 @@ async function projectConfig(key) {
   }
   return { key, repo: p.repo, branch: p.branch || 'main', origin: p.origin, writable, readable, ask: p.ask === true, askMaxTokens: askTokensOf(p.askMaxTokens), guestLinks: p.guestLinks === true, turnstile: p.turnstile === true, groupPolls: p.groupPolls === true, formOrigins, membersOnly, history: p.history === true,
     checks: ['log', 'enforce', 'off'].includes(p.checks) ? p.checks : 'log', askPerDay: Number(p.askPerDay) >= 1 ? Math.floor(Number(p.askPerDay)) : 60,
-    signupForms: Array.isArray(p.signupForms) ? p.signupForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)) : null };
+    signupForms: Array.isArray(p.signupForms) ? p.signupForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)) : null,
+    passForms: Array.isArray(p.passForms) ? p.passForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)).slice(0, 60) : [] };
 }
 
 /* Relay request 11: the public forms that may be sent from a website the project lists in formOrigins. */
 const FORM_ROUTES = { 'glossary-data': ['/suggestions/submit'], 'hub-requests': ['/ideas/submit', '/ideas/attach'], 'marketing-hq': ['/signups/submit'] };
 function fromListedSite(proj, subPath, origin) {
+  if (proj && proj.passForms && proj.passForms.length && subPath === '/forms/pass') return !!origin && proj.formOrigins.includes(origin);   /* relay request 14 */
   return !!proj && !!origin && (FORM_ROUTES[proj.key] || []).includes(subPath) && proj.formOrigins.includes(origin);
 }
 
@@ -1935,6 +1940,180 @@ async function codeRoute(event, proj) {
   await updateState(id, x => { const { code, prevCode, failed, codeFailed, lastFailedAt, ...rest } = x; return { ...rest, lastSignInAt: new Date().toISOString() }; }, `Signed in with a code: ${id}`);
   const now = Math.floor(Date.now() / 1000);
   return respond(200, { ...signedInBody(person, now), device: deviceToken(person, now) });
+}
+
+/* =====================================================================================
+* MISMO LINK MODEL EXPLORER SUBSCRIPTIONS (relay request 13; Jonna, 4 Dec 2026; CN-170)
+* Four public routes on project mismo-link, no sign-in, from resources.mismo.org only:
+*   POST /mismo-link/model-explorer/apply    the application form, resources.mismo.org/mismo-link/model-explorer/
+*   POST /mismo-link/model-explorer/portal   what a company's portal shows (resources.mismo.org/mismo-link/portal/)
+*   POST /mismo-link/model-explorer/invoice  the company's invoice PDF, for Download Invoice
+*   POST /mismo-link/model-explorer/sign     the company signs the subscription agreement in its portal
+* Records live in data/model-explorer.json of the PRIVATE mismo-link-data repository ({"docs":{"apps/MLME-00001":{...}}}),
+* where MISMO Link HQ (Model Explorer) reads and works them. Staff attach the Aptify invoice in MISMO Link HQ; its PDF is
+* kept in data/mefile<number>.json. The portal key is 32 random characters made here when the application comes in. It is
+* kept only in the private repository; the portal page holds it after the # in its address (never sent to a server log)
+* and sends it in the body of a POST. A wrong or archived key gets NOT_FOUND, and 20 wrong keys in an hour from one
+* address are refused for the rest of the hour.
+* It sends NO email: MISMO Link's own job in mismo-link-data (.github/workflows/model-explorer.yml) sends the notices
+* from link@mismo.org once a record changes (new application to the invoicing team, portal link to the company, paid and
+* signed to the person who sets up access).
+* Against misuse, as for the help form: an Origin from the project's own site; the hidden field and at least 3 seconds
+* on the page for apply and sign; Turnstile on apply and sign once the project has "turnstile": true; at most 5
+* applications an hour from one address and 60 in all, 60 portal reads an hour from one address, 10 signatures an hour
+* from one address; 32 kB at most; every field checked; the typed signature must match the signer's name. The IP address
+* is kept with the application and the signature (the e-sign record), never shown in the portal.
+* ===================================================================================== */
+const ME_PROJECT = 'mismo-link', ME_PATH = 'data/model-explorer.json';
+const ME_ROUTES = ['/model-explorer/apply', '/model-explorer/portal', '/model-explorer/invoice', '/model-explorer/sign'];
+const ME_TURNSTILE = ['/model-explorer/apply', '/model-explorer/sign']; /* add these to TURNSTILE_ROUTES */
+const ME_AGREEMENT = 'MISMO Link Model Explorer Subscription Agreement';
+const ME_ACK = 'I understand that by submitting this application I will be sent a portal with my annual fee invoice and user agreement.';
+const ME_MAX_BYTES = 32_000, ME_MIN_MS = 3000, ME_MAX_USERS = 50;
+const ME_LIMITS = { apply: [5, 60], read: [60, 3000], sign: [10, 200], wrong: [20, 1000] };
+const ME_VERSION = /^(Draft|\d{1,3}(\.\d{1,3}){0,3})( \(updated \d{2}\/\d{2}\/\d{4}\))?$/;
+const meSeen = {};
+function meAllowed(kind, ip, now) {
+  const [perIp, all] = ME_LIMITS[kind], hour = now - 3_600_000, s = meSeen[kind] || (meSeen[kind] = { ip: new Map(), all: [] });
+  s.all = s.all.filter(t => t > hour);
+  for (const [k, v] of s.ip) { const keep = v.filter(t => t > hour); if (keep.length) s.ip.set(k, keep); else s.ip.delete(k); }
+  const mine = s.ip.get(ip) || [];
+  if (mine.length >= perIp || s.all.length >= all) return false;
+  mine.push(now); s.ip.set(ip, mine); s.all.push(now); return true;
+}
+function meWrongCount(ip, now) { const s = meSeen.wrong; if (!s) return 0; return (s.ip.get(ip) || []).filter(t => t > now - 3_600_000).length; }
+function meKey() {
+  const b = new Uint8Array(24); globalThis.crypto.getRandomValues(b);
+  return Buffer.from(b).toString('base64url'); /* 32 characters: A-Z a-z 0-9 - _ */
+}
+const meKeyOk = k => /^[A-Za-z0-9_-]{32}$/.test(String(k || ''));
+function meText(v, max, one) {
+  let t = [...String(v ?? '')].filter(ch => { const c = ch.charCodeAt(0); return c === 9 || c === 10 || c === 13 || (c >= 32 && c !== 127); }).join('').replace(/\r\n?/g, '\n');
+  if (one) t = t.replace(/\s+/g, ' ');
+  t = t.trim(); return t.length > max ? null : t;
+}
+const meEmail = e => /^[^\s@]{1,64}@[^\s@]+\.[A-Za-z]{2,}$/.test(e);
+function meCleanApply(b) {
+  const problems = [];
+  const f = (key, max, need, say) => { const t = meText(b[key], max, true); if (t === null) { problems.push(say + ' is too long.'); return ''; } if (t.length < need) problems.push(say + ' is needed.'); return t; };
+  const s = {
+    company: f('company', 200, 2, 'Company name'), name: f('name', 120, 2, 'Your name'), email: f('email', 200, 0, 'Your email').toLowerCase(),
+    member: f('member', 20, 1, 'Whether you are a MISMO member'), previous: f('previous', 20, 1, 'Whether you used MISMO Link Model Explorer before'),
+    pageUrl: f('pageUrl', 300, 0, 'The page'), userAgent: f('userAgent', 400, 0, 'The browser')
+  };
+  if (!meEmail(s.email)) problems.push('A work email address is needed.');
+  if (s.member && ['Yes', 'No', 'Not sure'].indexOf(s.member) < 0) problems.push('Please say whether you are a MISMO member.');
+  if (s.previous && ['Yes', 'No'].indexOf(s.previous) < 0) problems.push('Please say whether you used MISMO Link Model Explorer before.');
+  const list = Array.isArray(b.users) ? b.users : [];
+  if (!list.length) problems.push('Please list who from your organization needs access.');
+  if (list.length > ME_MAX_USERS) problems.push('Please list at most ' + ME_MAX_USERS + ' people; email link@mismo.org for more.');
+  s.users = list.slice(0, ME_MAX_USERS).map((u, i) => {
+    const name = meText(u && u.name, 120, true), email = String(meText(u && u.email, 200, true) || '').toLowerCase();
+    if (!name || name.length < 2) problems.push('Person ' + (i + 1) + ' needs a name.');
+    if (!meEmail(email)) problems.push('Person ' + (i + 1) + ' needs a work email.');
+    return { name: name || '', email };
+  });
+  if (b.ack !== true) problems.push('Please confirm that you understand you will be sent a portal with your invoice and agreement.');
+  return { s, problems };
+}
+function meCheckBody(event, proj, headers) {
+  if (headers['origin'] !== proj.origin) return { error: respond(403, { error: 'ORIGIN', message: 'This page only works from MISMO’s own site.' }) };
+  if (String(event.body || '').length > ME_MAX_BYTES) return { error: respond(413, { error: 'TOO_LARGE', message: 'That is more than the form sends.' }) };
+  const parsed = parseBody(event); if (parsed.error) return { error: parsed.error };
+  return { b: parsed.body || {} };
+}
+function meFind(d, key) {
+  const docs = (d && d.docs) || {};
+  for (const k of Object.keys(docs)) { const a = docs[k]; if (k.startsWith('apps/') && a && a.key === key && !a.archived) return a; }
+  return null;
+}
+/* the portal sees only this: no IP, no key, no staff notes, no other company */
+function meView(a) {
+  const inv = a.invoice && a.invoice.file ? a.invoice : null;
+  return {
+    reference: a.id, company: a.company, name: a.name, email: a.email,
+    users: (a.users || []).map(u => ({ name: u.name, email: u.email })),
+    invoice: inv ? { number: inv.number || inv.orderId || '', orderId: inv.orderId || '', amount: inv.amount, term: inv.term || null, issuedOn: inv.issuedOn || '', fileName: inv.fileName || 'Invoice.pdf' } : null,
+    agreement: { title: ME_AGREEMENT, signed: a.signed ? { name: a.signed.name, title: a.signed.title, at: a.signed.at, version: a.signed.version } : null },
+    paid: a.paid ? { on: a.paid.on || '' } : null,
+    active: !!a.setup
+  };
+}
+
+async function meApply(event, proj, headers) {
+  const c = meCheckBody(event, proj, headers); if (c.error) return c.error;
+  const b = c.b, now = Date.now(), started = Number(b.startedAt);
+  if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < ME_MIN_MS) return respond(200, { ok: true, reference: null }); /* a robot: as if accepted, kept nowhere */
+  const ip = callerIp(event);
+  const { s, problems } = meCleanApply(b);
+  if (problems.length) return respond(400, { error: 'INVALID', problems });
+  if (!meAllowed('apply', ip, now)) return respond(429, { error: 'TOO_MANY', message: 'A few applications have just come from here. Please try again in an hour, or email link@mismo.org.' });
+  const at = new Date(now).toISOString(); let ref = null;
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', ME_PATH, d => {
+    d.docs = d.docs && typeof d.docs === 'object' ? d.docs : {};
+    const n = Object.keys(d.docs).map(k => Number((k.match(/^apps\/MLME-(\d+)$/) || [])[1]) || 0).reduce((a, x) => Math.max(a, x), 0) + 1;
+    ref = 'MLME-' + String(n).padStart(5, '0');
+    d.docs['apps/' + ref] = { id: ref, at, source: 'Application form', ip, key: meKey(),
+      company: s.company, name: s.name, email: s.email, member: s.member, previous: s.previous, users: s.users,
+      ack: { at, text: ME_ACK }, pageUrl: s.pageUrl, userAgent: s.userAgent, log: [] };
+    return d;
+  }, 'Model Explorer application');
+  if (w.error) return respond(502, { error: 'NOT_SAVED', message: 'Your application couldn’t be saved just now. Please try again in a minute, or email link@mismo.org.' });
+  return respond(200, { ok: true, reference: ref });
+}
+
+async function meLookup(event, proj, headers, kind) {
+  const c = meCheckBody(event, proj, headers); if (c.error) return c;
+  const now = Date.now(), ip = callerIp(event), key = String(c.b.key || '');
+  if (meWrongCount(ip, now) >= ME_LIMITS.wrong[0]) return { error: respond(429, { error: 'TOO_MANY', message: 'Too many tries from here. Please try again in an hour, or email link@mismo.org.' }) };
+  if (!meAllowed(kind, ip, now)) return { error: respond(429, { error: 'TOO_MANY', message: 'Please try again in a few minutes.' }) };
+  const wrong = () => { meAllowed('wrong', ip, now); return { error: respond(404, { error: 'NOT_FOUND', message: 'This portal link isn’t working. Please check it, or email link@mismo.org.' }) }; };
+  if (!meKeyOk(key)) return wrong();
+  const r = await readFile(proj.repo, proj.branch || 'main', ME_PATH);
+  if (r.status !== 200 && r.status !== 404) return { error: respond(502, { error: 'NOT_READ', message: 'Your portal couldn’t be opened just now. Please try again in a minute.' }) };
+  const a = meFind(r.data, key); if (!a) return wrong();
+  return { a, b: c.b, ip, now, key };
+}
+async function mePortal(event, proj, headers) {
+  const l = await meLookup(event, proj, headers, 'read'); if (l.error) return l.error;
+  return respond(200, { ok: true, portal: meView(l.a) });
+}
+async function meInvoice(event, proj, headers) {
+  const l = await meLookup(event, proj, headers, 'read'); if (l.error) return l.error;
+  const inv = l.a.invoice; if (!inv || !inv.file) return respond(404, { error: 'NO_INVOICE', message: 'Your invoice isn’t ready yet.' });
+  const r = await readFile(proj.repo, proj.branch || 'main', 'data/' + inv.file + '.json');
+  const f = r.data && (r.data.data ? r.data : (r.data.docs && r.data.docs.file));
+  if (!f || !/^data:application\/pdf;base64,/.test(String(f.data || ''))) return respond(404, { error: 'NO_INVOICE', message: 'Your invoice isn’t ready yet.' });
+  return respond(200, { ok: true, name: inv.fileName || f.name || 'Invoice.pdf', type: 'application/pdf', data: f.data });
+}
+async function meSign(event, proj, headers) {
+  const l = await meLookup(event, proj, headers, 'sign'); if (l.error) return l.error;
+  const b = l.b, started = Number(b.startedAt);
+  if (String(b.website || '').trim() || !Number.isFinite(started) || l.now - started < ME_MIN_MS) return respond(200, { ok: true, signedAt: null });
+  const problems = [];
+  const t = (k, max, need, say) => { const v = meText(b[k], max, true); if (v === null || v.length < need) { problems.push(say + ' is needed.'); return ''; } return v; };
+  const s = { name: t('name', 120, 2, 'Your name'), title: t('title', 120, 2, 'Your title'), email: String(t('email', 200, 0, 'Your email')).toLowerCase(),
+    signature: t('signature', 120, 2, 'Your typed signature'), version: t('version', 60, 1, 'The agreement version'), agreement: t('agreement', 200, 1, 'The agreement') };
+  if (!meEmail(s.email)) problems.push('A work email address is needed.');
+  const norm = x => String(x).toLowerCase().replace(/[^a-z]/g, '');
+  if (s.signature && s.name && norm(s.signature) !== norm(s.name)) problems.push('Please type your name exactly as your signature.');
+  if (s.agreement && s.agreement !== ME_AGREEMENT) problems.push('That agreement isn’t one this portal signs.');
+  if (s.version && !ME_VERSION.test(s.version)) problems.push('That agreement version isn’t recognized.');
+  if (b.accepted !== true) problems.push('Please tick the box to agree.');
+  s.fingerprint = /^[a-f0-9]{64}$/.test(String(b.fingerprint || '')) ? String(b.fingerprint) : ''; /* SHA-256 of the agreement text they saw */
+  if (problems.length) return respond(400, { error: 'INVALID', problems });
+  if (l.a.signed) return respond(200, { ok: true, signedAt: l.a.signed.at, already: true });
+  const at = new Date(l.now).toISOString(); let done = null;
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', ME_PATH, d => {
+    const a = meFind(d, l.key); if (!a) return d;
+    if (!a.signed) {
+      a.signed = Object.assign({ at, ip: l.ip, userAgent: meText(b.userAgent, 400, true) || '' }, s);
+      a.log = (a.log || []).concat([{ kind: 'signed', at, by: s.name, text: 'Signed the ' + ME_AGREEMENT + ' (' + s.version + ') in the portal.' }]);
+    }
+    done = a.signed.at; return d;
+  }, 'Model Explorer agreement signed');
+  if (w.error || !done) return respond(502, { error: 'NOT_SAVED', message: 'Your signature couldn’t be saved just now. Please try again in a minute, or email link@mismo.org.' });
+  return respond(200, { ok: true, signedAt: done });
 }
 
 /* =====================================================================================
@@ -5415,7 +5594,9 @@ export function __resetMyMismo15() { mm15BankCache.at = 0; mm15BankCache.value =
  * everything but /version (which reveals nothing and is what the health check and the Monday report read).
  *   EDGE_SECRET       unset: nothing here changes anything. Set: requests carrying it are "through the edge".
  *   EDGE_ENFORCE      "1": refuse requests that are not through the edge (403 EDGE). Anything else: log only.
- *   TURNSTILE_SECRET  Cloudflare Turnstile's secret key, set by IT. A public form checks the token only when its
+ *   TURNSTILE_SECRET_KEY  Cloudflare Turnstile's secret key, which IT set on Nov 30 under this name (Marlon Dyer; the
+ *                     older name TURNSTILE_SECRET is still read). The token must also come back for one of
+ *                     TURNSTILE_HOSTNAMES (default resources.mismo.org, where IT limited the site key). A public form checks the token only when its
  *                     project in projects.json says "turnstile": true, so each form is switched on once it shows the
  *                     widget, never before. /ideas/attach needs no token: it takes the one-time ticket /ideas/submit gives.
  * The real caller address matters: the public forms allow a few sends an hour per address and MyMISMO 600 an hour, and
@@ -5437,9 +5618,9 @@ function callerIp(event) {
   const v = String(h['x-client-ip'] || h['X-Client-IP'] || h['X-Client-Ip'] || '').trim();
   return /^[0-9a-fA-F:.]{3,45}$/.test(v) ? v : direct;
 }
-const TURNSTILE_ROUTES = ['/suggestions/submit', '/helpdesk/submit', '/agreements/submit', '/ideas/submit', '/signups/submit'];
+const TURNSTILE_ROUTES = ['/suggestions/submit', '/helpdesk/submit', '/agreements/submit', '/ideas/submit', '/signups/submit', '/model-explorer/apply', '/model-explorer/sign', '/forms/pass'];
 async function turnstileCheck(event, proj, subPath, headers) {
-  const secret = process.env.TURNSTILE_SECRET || '';
+  const secret = process.env.TURNSTILE_SECRET_KEY || process.env.TURNSTILE_SECRET || '';
   if (!secret || !proj || proj.turnstile !== true || TURNSTILE_ROUTES.indexOf(subPath) < 0) return null;
   const token = String(headers['x-turnstile-token'] || '');
   if (!token || token.length > 2048) return respond(403, { error: 'CHECK_NEEDED', message: 'Please finish the quick check on the form, then send it again.' });
@@ -5448,13 +5629,69 @@ async function turnstileCheck(event, proj, subPath, headers) {
     const ip = callerIp(event); if (ip !== 'unknown') body.set('remoteip', ip);
     const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body, signal: AbortSignal.timeout(8000) });
     const j = await r.json().catch(() => ({}));
-    if (j && j.success === true) return null;
+    const hosts = String(process.env.TURNSTILE_HOSTNAMES || 'resources.mismo.org').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+    if (j && j.success === true && hosts.indexOf(String(j.hostname || '').toLowerCase()) >= 0) return null;
+    if (j && j.success === true) console.warn(`turnstile: token for another site (${j.hostname || 'none'}) on ${proj.key}${subPath}`);
     console.warn(`turnstile: refused on ${proj.key}${subPath} (${(j && j['error-codes'] || []).join(',') || r.status})`);
     return respond(403, { error: 'CHECK_FAILED', message: 'The quick check on the form didn’t go through. Please do it again and send the form.' });
   } catch (e) {
     console.warn(`turnstile: could not reach Cloudflare (${e.message})`);
     return respond(503, { error: 'CHECK_UNAVAILABLE', message: 'The form couldn’t be checked just now. Nothing was sent: please try again in a minute.' });
   }
+}
+
+/* =====================================================================================
+ * FORM PASSES (relay request 14; Jonna, Dec 4, 2026)
+ * MISMO's other public forms (the certification applications, Comment, Points, FRAME, Schedule, Remediation, the
+ * membership application and the rest) send straight to their own Power Automate flows, some with up to 25 MB of
+ * attached files: more than the relay can carry (about 6 MB). So the relay doesn't carry them. It checks the person
+ * and hands the page a one-time form pass; the page sends the pass with the form to its flow as before; the flow's
+ * first step asks the relay whether the pass is good and stops if not. A robot that skips the check, or posts to the
+ * flow's address directly, has no pass.
+ *
+ *   POST /{project}/forms/pass        { form }            from the form's page: the Turnstile check (when the project
+ *        has "turnstile": true and the key is set), from the project's own site or its formOrigins, a form listed in
+ *        the project's passForms, 30 an hour per address and 2,000 an hour in all. Answers { pass, expiresAt }.
+ *   POST /{project}/forms/pass/check  { pass, form? }     from the flow (no browser, no sign-in). Answers 200
+ *        { ok: true, form } when the pass is genuine, unexpired (30 minutes), for a form the project still lists (and
+ *        the form named, when one is sent), and not already checked in this container; otherwise 403 PASS_BAD,
+ *        PASS_EXPIRED, PASS_FORM or PASS_USED. The flow only needs to look at the status code.
+ * A pass is signed with a key made from AUTH_SECRET, so nothing new needs setting up, and it names its project and form,
+ * so a pass for one form doesn't open another. It holds nothing about the person.
+ * ===================================================================================== */
+const FP_TTL_MS = 30 * 60_000, FP_PER_IP = 30, FP_ALL = 2000;
+const fpSeen = new Map(); let fpAll = []; const fpUsed = new Map();
+const fpKey = () => createHmac('sha256', String(process.env.AUTH_SECRET || '')).update('mismo-resources:form-pass-v1').digest();
+const fpSig = (proj, form, exp, nonce) => b64url(createHmac('sha256', fpKey()).update(`${proj}|${form}|${exp}|${nonce}`).digest());
+async function formPassIssue(event, proj, headers) {
+  const origin = headers['origin'];
+  if (origin !== proj.origin && !fromListedSite(proj, '/forms/pass', origin)) return respond(403, { error: 'ORIGIN', message: 'This form only works from MISMO’s own site.' });
+  if (!process.env.AUTH_SECRET) return respond(500, { error: 'NO_AUTH_SECRET' });
+  const parsed = parseBody(event, 4096); if (parsed.error) return parsed.error;
+  const form = parsed.body && parsed.body.form;
+  if (typeof form !== 'string' || !proj.passForms.includes(form)) return respond(400, { error: 'FORM', message: 'That form isn’t one this takes.' });
+  const now = Date.now(), ip = callerIp(event);
+  const mine = (fpSeen.get(ip) || []).filter(t => now - t < 3_600_000); fpAll = fpAll.filter(t => now - t < 3_600_000);
+  if (mine.length >= FP_PER_IP || fpAll.length >= FP_ALL) return respond(429, { error: 'RATE_LIMITED', message: 'Too many just now. Please try again in a little while.' });
+  mine.push(now); fpSeen.set(ip, mine); fpAll.push(now);
+  const exp = now + FP_TTL_MS, nonce = b64url(randomBytes(12));
+  return respond(200, { pass: `fp1.${form}.${exp}.${nonce}.${fpSig(proj.key, form, exp, nonce)}`, expiresAt: new Date(exp).toISOString() });
+}
+function formPassCheck(event, proj) {
+  if (!process.env.AUTH_SECRET) return respond(500, { error: 'NO_AUTH_SECRET' });
+  const parsed = parseBody(event, 4096); if (parsed.error) return parsed.error;
+  const b = parsed.body || {}, pass = typeof b.pass === 'string' ? b.pass : '';
+  const m = pass.match(/^fp1\.([a-z0-9-]{1,40})\.(\d{13})\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/);
+  if (!m) return respond(403, { error: 'PASS_BAD' });
+  const [, form, expS, nonce, sig] = m, exp = Number(expS), want = fpSig(proj.key, form, exp, nonce);
+  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return respond(403, { error: 'PASS_BAD' });
+  const now = Date.now();
+  if (exp < now || exp > now + FP_TTL_MS + 60_000) return respond(403, { error: 'PASS_EXPIRED' });
+  if (!proj.passForms.includes(form) || (b.form !== undefined && b.form !== form)) return respond(403, { error: 'PASS_FORM' });
+  for (const [k, t] of fpUsed) if (t < now) fpUsed.delete(k);
+  if (fpUsed.has(nonce)) return respond(403, { error: 'PASS_USED' });
+  fpUsed.set(nonce, exp);
+  return respond(200, { ok: true, form });
 }
 
 export async function handler(event, context) {
@@ -5541,6 +5778,13 @@ async function route(event, context) {
     if (!proj || proj.key !== SUG_PROJECT) return respond(404, { error: 'NOT_FOUND' });
     return suggestionSubmit(event, proj, headers);
   }
+  if (method === 'POST' && ME_ROUTES.indexOf(subPath) >= 0) { /* relay request 13 (CN-170): MISMO Link Model Explorer subscriptions, no sign-in */
+    if (!proj || proj.key !== ME_PROJECT) return respond(404, { error: 'NOT_FOUND' });
+    if (subPath === '/model-explorer/apply') return meApply(event, proj, headers);
+    if (subPath === '/model-explorer/portal') return mePortal(event, proj, headers);
+    if (subPath === '/model-explorer/invoice') return meInvoice(event, proj, headers);
+    return meSign(event, proj, headers);
+  }
   if (method === 'POST' && subPath === '/helpdesk/submit') { /* relay request 12: the MISMO Link help form, no sign-in */
     if (!proj || proj.key !== HD_PROJECT) return respond(404, { error: 'NOT_FOUND' });
     return helpdeskSubmit(event, proj, headers);
@@ -5548,6 +5792,10 @@ async function route(event, context) {
   if (method === 'POST' && subPath === '/agreements/submit') {   /* relay request 10: the MISMO Link AI beta signing pages, no sign-in */
     if (!proj || proj.key !== AGR_PROJECT) return respond(404, { error: 'NOT_FOUND' });
     return agreementSubmit(event, proj, headers);
+  }
+  if (method === 'POST' && (subPath === '/forms/pass' || subPath === '/forms/pass/check')) {   /* relay request 14: form passes */
+    if (!proj || !proj.passForms.length) return respond(404, { error: 'NOT_FOUND' });
+    return subPath === '/forms/pass' ? formPassIssue(event, proj, headers) : formPassCheck(event, proj);
   }
   if (method === 'POST' && subPath === '/signups/submit') {   /* relay request 13: MISMO Media's public forms, guarded */
     if (!proj || proj.key !== SU_PROJECT) return respond(404, { error: 'NOT_FOUND' });
