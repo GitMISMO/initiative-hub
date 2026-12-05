@@ -19,20 +19,37 @@ const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, WidthT
 const out = process.argv[2];
 if (!out) { console.error('usage: node _dev/aws/make-it-doc.mjs <out.docx> [--date "Month D, YYYY"]'); process.exit(2); }
 const di = process.argv.indexOf('--date');
-const date = di > 0 ? process.argv[di + 1]
-  : new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'America/Denver' });
-const R = JSON.parse(readFileSync(new URL('it-request.json', here), 'utf8'));
-const L = JSON.parse(readFileSync(new URL('LIVE.json', here), 'utf8'));
-if (!L.pending) { console.error('LIVE.json has no pending request: nothing is waiting for IT.'); process.exit(3); }
-if (L.pending.request !== R.request) { console.error(`it-request.json is for request ${R.request}, but LIVE.json's pending request is ${L.pending.request}. Update it-request.json first.`); process.exit(4); }
 const full = c => execFileSync('git', ['rev-parse', c + '^{commit}'], { encoding: 'utf8' }).trim();
-const P = { ...L.pending, sha: full(L.pending.commit) }, B = { ...L.live, sha: full(L.live.commit) };
-/* The code at that commit must be the code with that fingerprint, or IT's check can never match. */
 const fingerprint = t => createHash('sha256').update(String(t).replace(/\r\n/g, '\n').replace(/\s+$/, ''), 'utf8').digest('hex');   /* as index.mjs */
-const atCommit = execFileSync('git', ['show', `${P.sha}:_dev/aws/index.mjs`], { encoding: 'utf8', maxBuffer: 64 << 20 });
-if (fingerprint(atCommit) !== P.fingerprint) { console.error(`index.mjs at ${P.commit} has fingerprint ${fingerprint(atCommit).slice(0, 8)}, not ${P.fingerprint.slice(0, 8)} as LIVE.json says.`); process.exit(5); }
+const codeAt = c => execFileSync('git', ['show', `${full(c)}:_dev/aws/index.mjs`], { encoding: 'utf8', maxBuffer: 64 << 20 });
+/* --from <history.json> --id <id>: a past request, from GitMISMO/mismo-connections relay-requests/history/history.json
+ * (Jonna, Dec 5, 2026: every request to date, viewable from Connected Systems). Otherwise the request waiting for IT. */
+const fi = process.argv.indexOf('--from'), ii = process.argv.indexOf('--id');
+let R, P, B, H = null;
+if (fi > 0) {
+  const all = JSON.parse(readFileSync(process.argv[fi + 1], 'utf8')).requests;
+  H = all.find(x => String(x.id) === String(process.argv[ii + 1]));
+  if (!H || H.notSent) { console.error('No document for that request.'); process.exit(6); }
+  const base = H.fromCommit === 'current' ? JSON.parse(readFileSync(new URL('it-request.json', here), 'utf8'))
+    : H.fromCommit ? JSON.parse(execFileSync('git', ['show', `${full(H.fromCommit)}:_dev/aws/it-request.json`], { encoding: 'utf8' })) : {};
+  R = { ...base, ...Object.fromEntries(Object.entries(H).filter(([k]) => !['code', 'rollback', 'fromCommit'].includes(k))) };
+  P = { request: H.request, commit: H.code, sha: full(H.code), fingerprint: fingerprint(codeAt(H.code)) };
+  B = H.rollback ? { request: H.rollback.request, commit: H.rollback.commit, sha: full(H.rollback.commit), fingerprint: fingerprint(codeAt(H.rollback.commit)) } : null;
+} else {
+  R = JSON.parse(readFileSync(new URL('it-request.json', here), 'utf8'));
+  const L = JSON.parse(readFileSync(new URL('LIVE.json', here), 'utf8'));
+  if (!L.pending) { console.error('LIVE.json has no pending request: nothing is waiting for IT.'); process.exit(3); }
+  if (L.pending.request !== R.request) { console.error(`it-request.json is for request ${R.request}, but LIVE.json's pending request is ${L.pending.request}. Update it-request.json first.`); process.exit(4); }
+  P = { ...L.pending, sha: full(L.pending.commit) }; B = { ...L.live, sha: full(L.live.commit) };
+  /* The code at that commit must be the code with that fingerprint, or IT's check can never match. */
+  if (fingerprint(codeAt(P.commit)) !== P.fingerprint) { console.error(`index.mjs at ${P.commit} has fingerprint ${fingerprint(codeAt(P.commit)).slice(0, 8)}, not ${P.fingerprint.slice(0, 8)} as LIVE.json says.`); process.exit(5); }
+}
+const date = H ? H.date : di > 0 ? process.argv[di + 1]
+  : new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'America/Denver' });
+const label = R.label || (typeof R.request === 'number' ? `Request ${R.request}` : String(R.request));
+const URLBASE = 'https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws';
 const fileUrl = sha => `https://github.com/GitMISMO/initiative-hub/blob/${sha}/_dev/aws/index.mjs`;
-const versionUrl = L.url.replace(/\/+$/, '') + '/version';
+const versionUrl = URLBASE + '/version';
 
 const NAVY = '0D314C', NAVY_MID = '14486E', SKY = '74BFEB', SKY_SOFT = 'A9D8F3', WASH = 'E9F1F8', WASH2 = 'F6FAFD',
   INK2 = '456179', INK3 = '7794AA', RULE = 'D5E2ED', LINK = '14486E', FONT = 'Calibri', MONO = 'Consolas';
@@ -99,17 +116,18 @@ const body = [
     margins: { top: 260, bottom: 260, left: 300, right: 300 },
     children: [
       new Paragraph({ spacing: { after: 60 }, children: [new TextRun({ text: 'IT REQUEST', bold: true, font: FONT, size: 18, color: SKY, characterSpacing: 40 })] }),
-      new Paragraph({ spacing: { after: 60 }, children: [new TextRun({ text: 'Update the Save Relay', bold: true, font: FONT, size: 44, color: 'FFFFFF' })] }),
-      new Paragraph({ children: [new TextRun({ text: `Request ${R.request}  ·  ${R.function.split(' (')[0]}  ·  ${date}`, font: FONT, size: 21, color: SKY_SOFT })] })] })] })] }),
+      new Paragraph({ spacing: { after: 60 }, children: [new TextRun({ text: R.title && typeof R.request !== 'number' ? R.title : 'Update the Save Relay', bold: true, font: FONT, size: 44, color: 'FFFFFF' })] }),
+      new Paragraph({ children: [new TextRun({ text: `${label}  ·  ${R.function.split(' (')[0]}  ·  ${date}`, font: FONT, size: 21, color: SKY_SOFT })] })] })] })] }),
   new Paragraph({ spacing: { after: 220 }, children: [] })
 ];
 /* the details: label on sky wash, value plain; Needed by is always as soon as possible */
-const det = [['Requested by', R.requestedBy], ['Date', date], ['Requests', R.requests], ['Function', R.function], ['Needed by', NEEDED]];
+const det = [['Requested by', R.requestedBy], ['Date', date], ['Requests', R.requests], ['Function', R.function], H ? ['Status', H.status] : ['Needed by', NEEDED]];
 body.push(new Table({ width: { size: 9360, type: WidthType.DXA }, columnWidths: [2400, 6960], rows: det.map(([k, v]) => new TableRow({ cantSplit: true, children: [
   new TableCell({ width: { size: 2400, type: WidthType.DXA }, shading: { type: ShadingType.CLEAR, fill: WASH, color: 'auto' }, borders: { top: line('FFFFFF', 8), bottom: line('FFFFFF', 8), left: none, right: none },
     margins: { top: 90, bottom: 90, left: 160, right: 140 }, children: [new Paragraph({ children: [new TextRun({ text: k, bold: true, font: FONT, size: 19, color: NAVY })] })] }),
   new TableCell({ width: { size: 6960, type: WidthType.DXA }, borders: { top: none, bottom: line(), left: none, right: none },
-    margins: { top: 90, bottom: 90, left: 160, right: 140 }, children: [new Paragraph({ children: runs(v, { size: 20, ...(k === 'Needed by' ? { bold: true } : {}) }) })] })] })) }));
+    margins: { top: 90, bottom: 90, left: 160, right: 140 }, children: [new Paragraph({ children: runs(v, { size: 20, ...(k === 'Needed by' || k === 'Status' ? { bold: true } : {}) }) })] })] })) }));
+if (H) body.push(p([new TextRun({ text: H.fromCommit ? 'The document as it was sent to IT, in the current MISMO design.' : 'Rebuilt Dec 5, 2026 from the relay\u2019s records (its code history and notes); the wording of the document sent at the time may have differed.', italics: true, font: FONT, size: 18, color: INK2 })], { spacing: { before: 160, after: 0 } }));
 body.push(p(R.intro, { spacing: { before: 280, after: 120, line: 276 } }), h('What Is Needed'));
 R.steps.forEach((s, i) => {
   body.push(step(i + 1, s.heading));
@@ -129,27 +147,30 @@ R.steps.forEach((s, i) => {
     else if (b.table) { body.push(table(b.table.head, b.table.rows, b.table.codeCols || (b.table.codeFirst ? [0] : []))); body.push(p('', { spacing: { after: 60 } })); }
   }
 });
-body.push(h('What It Enables'), p(R.enables), h('What the Relay Will Reach'), p(R.reaches),
-  h('How to Verify It Worked'),
-  p([...runs('Open '), link(versionUrl, versionUrl), ...runs(`. It should begin with **${P.fingerprint.slice(0, 8)}**. The full value:`)]),
-  ...code(P.fingerprint));
-if (R.verifyAfter) body.push(p(R.verifyAfter));
-body.push(h('If Something Goes Wrong'),
-  p([...runs(`Put back the previous version (request ${B.request}): replace index.mjs with `), link(`index.mjs at commit ${B.commit}`, fileUrl(B.sha)),
-    ...runs(` in the same way, press Deploy${R.rollbackAlso ? ', ' + R.rollbackAlso : ''}. The check address will then begin with **${B.fingerprint.slice(0, 8)}**.${R.rollbackAfter ? ' ' + R.rollbackAfter : ''}`)]),
-  h('Summary of What We Need Back'),
-  table(['#', 'Request', 'What we need returned'], [['1', R.summary, `Confirmation once it's deployed (the check address beginning with ${P.fingerprint.slice(0, 8)})${R.returnAlso ? ', ' + R.returnAlso : ''}`]]),
+body.push(h('What It Enables'), p(R.enables), h('What the Relay Will Reach'), p(R.reaches));
+if (!R.noVerify) {
+  body.push(h('How to Verify It Worked'),
+    p([...runs('Open '), link(versionUrl, versionUrl), ...runs(`. It should begin with **${P.fingerprint.slice(0, 8)}**. The full value:`)]),
+    ...code(P.fingerprint));
+  if (R.verifyNote) body.push(p(R.verifyNote));
+  if (R.verifyAfter) body.push(p(R.verifyAfter));
+}
+if (B) body.push(h('If Something Goes Wrong'),
+  p([...runs(`Put back the previous version (${typeof B.request === 'number' ? 'request ' + B.request : B.request}): replace index.mjs with `), link(`index.mjs at commit ${B.commit}`, fileUrl(B.sha)),
+    ...runs(` in the same way, press Deploy${R.rollbackAlso ? ', ' + R.rollbackAlso : ''}. The check address will then begin with **${B.fingerprint.slice(0, 8)}**.${R.rollbackAfter ? ' ' + R.rollbackAfter : ''}`)]));
+body.push(h('Summary of What We Need Back'),
+  table(['#', 'Request', 'What we need returned'], [['1', R.summary, R.noVerify ? `Confirmation once it's set up${R.returnAlso ? ', ' + R.returnAlso : ''}` : `Confirmation once it's deployed (the check address beginning with ${P.fingerprint.slice(0, 8)})${R.returnAlso ? ', ' + R.returnAlso : ''}`]]),
   p('Happy to walk through it on a call.', { spacing: { before: 240 } }),
   p([new TextRun({ text: R.requestedBy, bold: true, font: FONT, size: 21, color: NAVY })], { spacing: { after: 0 } }),
   p([new TextRun({ text: 'Director of Programs & Operations, MISMO', font: FONT, size: 19, color: INK2 })]));
 
 const footer = new Footer({ children: [new Paragraph({ border: { top: { style: BorderStyle.SINGLE, size: 6, color: SKY, space: 6 } },
   tabStops: [{ type: TabStopType.RIGHT, position: 9360 }],
-  children: [new TextRun({ text: `MISMO  ·  IT Request ${R.request}: Update the Save Relay`, font: FONT, size: 16, color: INK3 }),
+  children: [new TextRun({ text: `MISMO  ·  IT ${label}: ${R.title && typeof R.request !== 'number' ? R.title : 'Update the Save Relay'}`, font: FONT, size: 16, color: INK3 }),
     ...['\tPage ', PageNumber.CURRENT, ' of ', PageNumber.TOTAL_PAGES].map(x => new TextRun({ children: [x], font: FONT, size: 16, color: INK3 }))] })] });
-const doc = new Document({ creator: R.requestedBy, title: `IT Request: Update the Save Relay (Request ${R.request})`,
+const doc = new Document({ creator: R.requestedBy, title: `IT Request: ${R.title && typeof R.request !== 'number' ? R.title : 'Update the Save Relay'} (${label})`,
   styles: { default: { document: { run: { font: FONT, size: 21, color: NAVY } } } }, numbering: { config: numbering },
   sections: [{ properties: { page: { size: { width: 12240, height: 15840 }, margin: { top: 1080, right: 1440, bottom: 1080, left: 1440 } } },
     footers: { default: footer }, children: body }] });
 writeFileSync(out, await Packer.toBuffer(doc));
-console.log(`Request ${R.request}: ${P.commit} (${P.fingerprint.slice(0, 8)}), rollback ${B.commit} (${B.fingerprint.slice(0, 8)}) -> ${out}`);
+console.log(`${label}: ${P.commit} (${P.fingerprint.slice(0, 8)})${B ? `, rollback ${B.commit} (${B.fingerprint.slice(0, 8)})` : ''} -> ${out}`);
