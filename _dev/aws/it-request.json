@@ -4,7 +4,7 @@
   "requestedBy": "Jonna Critchley",
   "requests": "One: a code update, with setup for MyMISMO and Cloudflare",
   "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
-  "neededBy": "Before the Winter Summit, January 11, 2027",
+  "neededBy": "As soon as possible",
   "intro": "This replaces the request 12 document we sent earlier. It bundles requests 12, 13 and 14 into one update, so there is a single code change to make: the function's new code, plus what MyMISMO (MISMO's new summit app) needs, which is a private S3 bucket, a few settings and two schedules. Requests 13 and 14 need nothing new beyond the code. About 45 minutes, in the order below.",
   "steps": [
     {
@@ -136,7 +136,7 @@
       ]
     }
   ],
-  "enables": "MyMISMO, MISMO's new summit app, ahead of the Winter Summit: attendee sign-in, the directory and messages, alerts, name tag check-in, surveys and photos. Also a public help form for MISMO Link and extra security checks in several tools. It also gets the relay ready for its Cloudflare address: it checks Cloudflare's X-MISMO-Edge header against EDGE_SECRET (logging only, until EDGE_ENFORCE), takes the caller's address from X-Client-IP only when that header matches, checks Turnstile tokens on the public forms once each is switched on (using TURNSTILE_SECRET_KEY, and only tokens issued for resources.mismo.org), and sends anyone who opens the address in a browser to www.mismo.org. Request 13 adds MISMO Link's Model Explorer subscription application and portal. Request 14 lets MISMO's other public forms, the ones that send straight to Power Automate (some with large attached files), use the same Cloudflare check through a one-time form pass.",
+  "enables": "MyMISMO, MISMO's new summit app, ahead of the Winter Summit: attendee sign-in, the directory and messages, alerts, name tag check-in, surveys and photos. Also a public help form for MISMO Link and extra security checks in several tools. It also gets the relay ready for its Cloudflare address: it checks Cloudflare's X-MISMO-Edge header against EDGE_SECRET (logging only, until EDGE_ENFORCE), takes the caller's address from X-Client-IP only when that header matches, checks Turnstile tokens on the public forms once each is switched on (using TURNSTILE_SECRET_KEY, and only tokens issued for resources.mismo.org), and sends anyone who opens the address in a browser to www.mismo.org. It also keeps staff and attendees signed in to MyMISMO the way other phone apps do, and lets registration-desk staff give an attendee a one-time sign-in code. Request 13 adds MISMO Link's Model Explorer subscription application and portal. Request 14 lets MISMO's other public forms, the ones that send straight to Power Automate (some with large attached files), use the same Cloudflare check through a one-time form pass.",
   "reaches": "The new S3 bucket, and four of MISMO's private GitHub repositories it hasn't used before: huddle-data, mymismo-data, marketing-hq-data and summit-hq-data. Nothing else new: MISMO's Power Automate flows will call the relay's own address to check a form pass.",
   "verifyAfter": "After an hour, the function's Monitor tab should show both schedules running without errors. Once the Cloudflare address is live, opening it in a browser should land on www.mismo.org.",
   "rollbackAlso": "and turn off the two schedules",

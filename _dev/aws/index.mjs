@@ -3606,7 +3606,10 @@ async function mmVerify(event, proj, headers) {
     return d;
   }, 'MyMISMO attendee signed in');
   if (!p || p.error) return respond(502, { error: 'UNAVAILABLE', message: 'Sign-in is briefly unavailable. Please try again in a minute.' });
-  const end = Date.parse(s.last + 'T00:00:00Z'), exp = Math.floor(Math.min(Number.isFinite(end) ? end + 4 * 86_400_000 : now + 45 * 86_400_000, now + 45 * 86_400_000) / 1000);
+  /* relay request 23 (Jonna, Dec 5, 2026): an attendee stays signed in like other phone apps: 90 days, renewed each time
+     the app is opened (/att/renew), so only 90 days without opening MyMISMO, or signing out, ends it (was: 3 days after
+     the summit's last day) */
+  const exp = Math.floor((now + MM23_ATT_DAYS * 86_400_000) / 1000);
   const me = p.data.docs[pid];
   const token = signToken({ kind: 'mymismo-attendee', sub: pid, s: summit, e: email, n: me.name, iat: Math.floor(now / 1000), exp }, mmSecret());
   return respond(200, { token, me: mmMe(pid, me, email), expiresAt: new Date(exp * 1000).toISOString() });
@@ -4254,7 +4257,8 @@ const mm17Hash = e => createHash('sha256').update('mymismo-scan:' + String(e).to
 /* a staff sign-in that may scan: role 'staff' or 'facilitator', or an error response */
 async function mm17Staff(headers) {
   const auth = headers['authorization'] || headers['Authorization'] || '';
-  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  let t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  if (t.error || t.kind) t = mm23Session(headers) || t;   /* relay request 23: MyMISMO's own staff session */
   if (t.error || !t.sub || t.kind) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
   const dir = await loadAccess(); if (dir.error) return { error: respond(502, { error: 'UNAVAILABLE' }) };
   const person = personByEmail(dir.people, t.sub);
@@ -4269,6 +4273,143 @@ async function mm17Staff(headers) {
   const role = admin ? 'staff' : 'facilitator';
   return { email: String(t.sub).toLowerCase(), name: mmStr(person.name || t.sub, 120), role };
 }
+/* =====================================================================================
+ * Relay request 23 (Jonna, Dec 5, 2026): staying signed in to MyMISMO, the way other phone apps do.
+ *
+ * MISMO staff and facilitators: a MISMO Resources sign-in still lasts 8 hours everywhere. In MyMISMO only, a full
+ * sign-in can be kept on the phone as a "MyMISMO pass" (POST /mymismo/staff/keep, with that sign-in). When the 8 hours
+ * are up, the app trades the pass for a MyMISMO-only staff session (POST /mymismo/staff/resume), without a password.
+ *   - The pass lasts 30 days from the last time it was used, and never more than 90 days after the password was typed:
+ *     then the full sign-in is asked for again.
+ *   - The pass and the MyMISMO staff session are signed with keys of their own (keyFor), so neither can open any other
+ *     tool, any /auth route or any route that checks a MISMO Resources sign-in. They are accepted only by MyMISMO's
+ *     scanning routes (mm17Staff), the two Summit HQ lists MyMISMO reads (/staff/feed) and the desk code (/staff/code).
+ *   - Every use re-reads People & Access: an archived or expired account, lost access, or a password changed since the
+ *     pass's sign-in (which is also what unlocking a locked account does) ends it at once.
+ * Attendees: an attendee sign-in lasts 90 days and the app renews it each time it's opened (POST /mymismo/att/renew), so
+ * it ends only after 90 days without opening MyMISMO, or by signing out.
+ * The registration desk: staff with Summit HQ (edit) or platform administrators can make a sign-in code for a registered
+ * attendee whose email didn't arrive (POST /mymismo/staff/code). The code is shown to the staff member to read out; it is
+ * stored hashed like an emailed one, works once, for 15 minutes; nothing is emailed.
+ * ===================================================================================== */
+const MM23_PASS_DAYS = 30, MM23_PASS_MAX_DAYS = 90, MM23_SESSION_S = 8 * 60 * 60, MM23_ATT_DAYS = 90;
+const MM23_LIMITS = { keep: 60, resume: 120, feed: 240, code: 60, renew: 120 };
+const mm23PassKey = () => keyFor('mymismo-staff-pass'), mm23SesKey = () => keyFor('mymismo-staff-session');
+function mm23Eligible(person) {
+  if (person.platformAdmin === true) return true;
+  const acc = person.access || {};
+  return [MM_PROJECT, 'meeting-trackers', 'summit-hq'].some(k => !!normaliseRole(acc[k]));
+}
+function mm23Me(person) {
+  const access = {};
+  for (const [proj, role] of Object.entries(person.access || {})) { const r = normaliseRole(role); if (r) access[proj] = r; }
+  return { name: person.name || person.email, email: person.email, platformAdmin: person.platformAdmin === true, access };
+}
+function mm23Pass(email, signedInAt, nowS) {
+  const exp = Math.min(nowS + MM23_PASS_DAYS * 86_400, signedInAt + MM23_PASS_MAX_DAYS * 86_400);
+  return { pass: signToken({ kind: 'mymismo-pass', sub: email, a: signedInAt, iat: nowS, exp }, mm23PassKey()), passExpiresAt: new Date(exp * 1000).toISOString() };
+}
+/* a MyMISMO staff session from the Authorization header, as { sub, iat } (iat = when the password was typed), or null */
+function mm23Session(headers) {
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  if (!auth.startsWith('Bearer ') || !process.env.AUTH_SECRET) return null;
+  const t = verifyToken(auth.slice(7).trim(), mm23SesKey());
+  if (t.error || t.kind !== 'mymismo-staff' || !t.sub || !Number.isFinite(t.a)) return null;
+  return { sub: t.sub, iat: t.a, name: t.name };
+}
+/* who is calling, from a full MISMO Resources sign-in or a MyMISMO staff session; checked against People & Access now */
+async function mm23Caller(headers) {
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  let t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  if (t.error || t.kind) t = mm23Session(headers) || t;
+  if (t.error || !t.sub || t.kind || t.va) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
+  const dir = await loadAccess(); if (dir.error) return { error: respond(502, { error: 'UNAVAILABLE' }) };
+  const person = personByEmail(dir.people, t.sub);
+  if (!person || isExpired(person) || tokenIsStale(t, person) || !mm23Eligible(person)) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
+  return { person, iat: t.iat };
+}
+async function mm23Keep(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  if (t.error || !t.sub || t.kind || t.va) return respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' });   /* only a full sign-in makes a pass */
+  const now = Date.now();
+  if (!mmAllowed('mm23keep', String(t.sub).toLowerCase(), MM23_LIMITS.keep, now)) return respond(429, { error: 'TOO_MANY' });
+  const dir = await loadAccess(); if (dir.error) return respond(502, { error: 'UNAVAILABLE' });
+  const person = personByEmail(dir.people, t.sub);
+  if (!person || isExpired(person) || tokenIsStale(t, person)) return respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' });
+  if (!mm23Eligible(person)) return respond(403, { error: 'NOT_ALLOWED' });
+  return respond(200, mm23Pass(person.email, Number(t.iat) || Math.floor(now / 1000), Math.floor(now / 1000)));
+}
+async function mm23Resume(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const now = Date.now(), nowS = Math.floor(now / 1000);
+  if (!mmAllowed('mm23resume', mmIp(event), MM23_LIMITS.resume * 10, now)) return respond(429, { error: 'TOO_MANY' });
+  const gone = respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' });
+  const p = verifyToken(String(pre.body.pass || ''), mm23PassKey());
+  if (p.error || p.kind !== 'mymismo-pass' || !p.sub || !Number.isFinite(p.a)) return gone;
+  if (!mmAllowed('mm23resume', String(p.sub).toLowerCase(), MM23_LIMITS.resume, now)) return respond(429, { error: 'TOO_MANY' });
+  if (p.a + MM23_PASS_MAX_DAYS * 86_400 <= nowS) return gone;
+  const dir = await loadAccess(); if (dir.error) return respond(502, { error: 'UNAVAILABLE' });
+  const person = personByEmail(dir.people, p.sub);
+  if (!person || isExpired(person) || tokenIsStale({ iat: p.a }, person) || !mm23Eligible(person)) return gone;
+  const exp = Math.min(nowS + MM23_SESSION_S, p.a + MM23_PASS_MAX_DAYS * 86_400);
+  const token = signToken({ kind: 'mymismo-staff', sub: person.email, name: person.name, a: p.a, iat: nowS, exp }, mm23SesKey());
+  return respond(200, { token, expiresAt: new Date(exp * 1000).toISOString(), me: mm23Me(person), ...mm23Pass(person.email, p.a, nowS) });
+}
+/* the two Summit HQ lists MyMISMO's staff screens read: the same answer as /summit-hq/file/<path> ({ content: base64 }) */
+async function mm23Feed(event, proj, headers) {
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const who = await mm23Caller(headers); if (who.error) return who.error;
+  const now = Date.now(), person = who.person;
+  if (!(person.platformAdmin === true || normaliseRole((person.access || {})['summit-hq']))) return respond(403, { error: 'NOT_ALLOWED' });
+  if (!mmAllowed('mm23feed', String(person.email).toLowerCase(), MM23_LIMITS.feed, now)) return respond(429, { error: 'TOO_MANY' });
+  const which = String((event.queryStringParameters || {}).f || '');
+  const f = proj.attendeeFeed;
+  const path = which === 'attendees' ? f.path : which === 'checkin' ? f.path.replace(/[^/]+$/, 'feed-mymismo-checkin.json') : '';
+  if (!path) return respond(404, { error: 'NOT_FOUND' });
+  const r = await readFile(f.repo, f.branch, path);
+  if (r.status === 404) return respond(404, { error: 'NOT_FOUND' });
+  if (r.status !== 200 || !r.data) return respond(502, { error: 'UNAVAILABLE' });
+  return respond(200, { content: Buffer.from(JSON.stringify(r.data), 'utf8').toString('base64') });
+}
+/* the registration desk: a sign-in code for a registered attendee, shown to the staff member, never emailed */
+async function mm23Code(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const who = await mm23Caller(headers); if (who.error) return who.error;
+  const person = who.person, now = Date.now();
+  if (!(person.platformAdmin === true || ['admin', 'staff'].includes(normaliseRole((person.access || {})['summit-hq'])))) return respond(403, { error: 'NOT_ALLOWED', message: 'Sign-in codes at the desk are for MISMO staff.' });
+  if (!mmAllowed('mm23code', String(person.email).toLowerCase(), MM23_LIMITS.code, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
+  const email = mmStr(pre.body.email, 254).toLowerCase(), summit = mmStr(pre.body.summit, 31);
+  if (!mmEmailOk(email) || !MM_SUMMIT.test(summit)) return respond(400, { error: 'INVALID', message: 'Check the email address.' });
+  const feed = await mmFeed(proj); if (feed.error) return respond(502, { error: 'UNAVAILABLE' });
+  const s = feed.summits[summit], reg = s && s.people.get(email);
+  if (!s || !mmOpen(s, now)) return respond(404, { error: 'NOT_OPEN', message: 'Sign-in for this summit isn’t open.' });
+  if (!reg) return respond(404, { error: 'NOT_REGISTERED', message: 'That email isn’t on the summit’s registration list. Check how it was registered.' });
+  const id = mmIdOf(summit, email), code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', mm18Shard(proj.repo, MM_CODES, id), d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    d.docs[id] = { h: mmHash(code), exp: now + MM_CODE_TTL_MS, tries: 0, s: summit, desk: true };
+    return d;
+  }, 'MyMISMO sign-in code (registration desk)');
+  if (!w || w.error) return respond(502, { error: 'UNAVAILABLE' });
+  return respond(200, { code, name: `${reg.first} ${reg.last}`.trim(), expiresAt: new Date(now + MM_CODE_TTL_MS).toISOString() });
+}
+/* an attendee's sign-in, renewed for another 90 days each time the app is opened */
+async function mm23Renew(event, proj, headers) {
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const who = mmWho(headers); if (who.error) return who.error;
+  const now = Date.now();
+  if (!mmAllowed('mm23renew', who.id, MM23_LIMITS.renew, now)) return respond(429, { error: 'TOO_MANY' });
+  if (who.review) return respond(200, { renewed: false });   /* the app reviewers' sign-in keeps its own 30 days */
+  const ppl = await mmReadPeople(proj, who.summit); if (ppl.error) return respond(502, { error: 'UNAVAILABLE' });
+  const mine = ppl.docs[who.id];
+  if (!mine || mine.deleted) return respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' });
+  const exp = Math.floor((now + MM23_ATT_DAYS * 86_400_000) / 1000);
+  const token = signToken({ kind: 'mymismo-attendee', sub: who.id, s: who.summit, e: who.email, n: who.name, iat: Math.floor(now / 1000), exp }, mmSecret());
+  return respond(200, { renewed: true, token, expiresAt: new Date(exp * 1000).toISOString() });
+}
+
 function mm17Summit(v) { const s = mmStr(v, 31); return MM_SUMMIT.test(s) ? s : ''; }
 function mm17Person(feed, summit, reg) {
   const s = feed.summits && feed.summits[summit]; const p = s && s.byReg && s.byReg.get(reg);
@@ -4740,7 +4881,7 @@ const MM15_LIMITS = { code: 600, codeEmail: 3, codeAll: 1500, verify: 1500, roun
 const MM15_NET_MS = 1000, MM15_PLAY_SECS = 20, MM15_PLAY_STALE = 86_400_000;
 /* relay request 16 (Jonna, Nov 26, 2026): a 3-minute round clock on the Board, then the Final Square: the category,
    a wager up to the player's total (up to 1,000 at zero or below), the answer, 30 seconds to type the question. */
-const MM16_ROUND_MS = 3 * 60_000 + 3_000, MM16_FINAL_SECS = 30, MM16_FINAL_MAX_LOW = 1000;
+const MM16_ROUND_MS = 2 * 60_000 + 3_000, MM16_FINAL_SECS = 30, MM16_FINAL_MAX_LOW = 1000;
 const MM15_VALUES = [200, 400, 600, 800, 1000];
 const mm15Secret = () => createHmac('sha256', process.env.AUTH_SECRET || '').update('mymismo-player-token-v1').digest('hex');
 const mm15IdOf = email => createHash('sha256').update('mymismo-player:' + email).digest('hex').slice(0, 16);
@@ -5864,6 +6005,18 @@ async function route(event, context) {
     if (subPath === '/push/send') return mm14send(event, proj, headers);
     return mm14subscribe(event, proj, headers, subPath === '/push/subscribe');
   }
+  if (proj && proj.key === MM_PROJECT && subPath.startsWith('/staff/')) {   /* relay request 23: staying signed in to MyMISMO, and the registration desk */
+    const mm = await mmConfig(proj).catch(() => null);
+    if (!mm) return respond(404, { error: 'NOT_FOUND' });
+    if (!process.env.AUTH_SECRET) return respond(500, { error: 'NO_AUTH_SECRET' });
+    const want = { '/staff/keep': 'POST', '/staff/resume': 'POST', '/staff/feed': 'GET', '/staff/code': 'POST' }[subPath];
+    if (!want) return respond(404, { error: 'NOT_FOUND' });
+    if (method !== want) return respond(405, { error: 'METHOD' });
+    if (subPath === '/staff/keep') return mm23Keep(event, mm, headers);
+    if (subPath === '/staff/resume') return mm23Resume(event, mm, headers);
+    if (subPath === '/staff/feed') return mm23Feed(event, mm, headers);
+    return mm23Code(event, mm, headers);
+  }
   if (subPath.startsWith('/att/')) {   /* relay request 13: MyMISMO's summit attendees, no staff sign-in */
     const mm = await mmConfig(proj).catch(() => null);
     if (!mm) return respond(404, { error: 'NOT_FOUND' });
@@ -5872,6 +6025,7 @@ async function route(event, context) {
     if (subPath === '/att/ready') return method === 'GET' ? mmReady(proj) : respond(405, { error: 'METHOD' });
     if (subPath === '/att/code') return method === 'POST' ? mmCode(event, proj, headers) : respond(405, { error: 'METHOD' });
     if (subPath === '/att/verify') return method === 'POST' ? mmVerify(event, proj, headers) : respond(405, { error: 'METHOD' });
+    if (subPath === '/att/renew') return method === 'POST' ? mm23Renew(event, proj, headers) : respond(405, { error: 'METHOD' });   /* relay request 23 */
     if (subPath === '/att/slides' || subPath === '/att/slide') return method === 'GET' ? mm14slides(event, proj, headers, subPath) : respond(405, { error: 'METHOD' });   /* relay request 14 */
     const ok = { '/att/me': 'GET', '/att/directory': 'GET', '/att/messages': 'GET', '/att/profile': 'PUT', '/att/block': 'POST', '/att/message': 'POST', '/att/report': 'POST', '/att/delete': 'POST', '/att/photo': 'GET', '/att/my-photo': 'PUT' }[subPath];
     if (!ok) return respond(404, { error: 'NOT_FOUND' });
