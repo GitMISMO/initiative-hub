@@ -1440,4 +1440,14 @@ non-trivial changes before they ship.
 
 ## For the Next Relay Request (after Request 14)
 
+**Relay Request 15, item 1 (CN-216, Dec 5, 2026): MyMISMO's relay request 24, a whole room on one wifi and 100+ name tag
+scanners.** Applied on main after request 14's freeze (4931092), commit b2b3188: `_dev/aws/index.mjs` (from GitMISMO/mymismo
+`_internal/relay-request-24/relay-request-24-mymismo-room-load.patch`; all 8 hunks applied, one with a little fuzz from the
+form passes above it), `test-mymismo24.mjs` (13 checks, all pass) and `stress-load.mjs` (the load test). The survey's
+answers move to S3, the per-address limits fit a room on one hotel wifi, and the 15-minute copy to GitHub takes only
+check-ins and the touchpoint list, at most 50 a run. `test-mymismo18.mjs`'s copy check now expects that (Who I Met
+notes stay in S3). Every test-*.mjs passes, and so does `node run-suites-in-s3.mjs`. No new settings, keys or secrets;
+the Lambda timeout stays at 20 seconds or more. List it first in Request 15's IT document; MBA IT deploys it with the rest.
+Also for Request 15: the mismo.org address for the relay (rq-sched-domain on Team HQ's Relay and AWS Requests).
+
 Jonna (Dec 5, 2026): put these three questions for MBA IT in the next request's IT document (it-request.json), not in a separate email: (1) Are the relay's CloudWatch logs still kept 90 days? (2) Is a copy of the function's settings kept anywhere outside AWS, and where? (3) Does IT keep a backup of the Lambda itself beyond the code in GitHub? Put the answers into GitMISMO/mismo-connections relay-requests/RELAY-GUIDE.md.
