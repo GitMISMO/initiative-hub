@@ -1,0 +1,52 @@
+{
+  "about": "The IT request for the NEXT relay request, written while the one before it is still with MBA IT (Jonna, Dec 6, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here.",
+  "request": 15,
+  "requestedBy": "Jonna Critchley",
+  "requests": "One: a code update, the relay's mismo.org address, and three questions",
+  "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
+  "neededBy": "As soon as possible",
+  "intro": "Three things, about 20 minutes. First, a code update: it lets a whole room at our summits use MyMISMO, MISMO's summit app, on one hotel wifi with 100 or more name tag scanners at once. It needs no new settings, keys or schedules. Second, the relay's address on a mismo.org name, because some member companies' web filters block the plain AWS address. Third, three short questions about what AWS keeps for the relay, so we can write it down.",
+  "steps": [
+    {
+      "heading": "Replace the code",
+      "replaceCode": true
+    },
+    {
+      "heading": "The relay's mismo.org address",
+      "blocks": [
+        {
+          "p": "Some member companies' web filters block the relay's plain AWS address (…lambda-url.us-east-1.on.aws), so their people can't open our meeting polls and forms. A mismo.org name fixes that."
+        },
+        {
+          "bullets": [
+            "If the Cloudflare address you set up with request 14 is already on a mismo.org name (for example `relay.mismo.org`), there is nothing to do here: just tell us the address.",
+            "If it isn't, please give it one, through Cloudflare the same way: a proxied mismo.org name in front of the Lambda function URL that sends the X-MISMO-Edge header with EDGE_SECRET and the caller's address in X-Client-IP, exactly as in request 14.",
+            "Keep every route and the CORS settings exactly as they are, and leave **EDGE_ENFORCE** unset. We move our tools to the new address ourselves and will ask for EDGE_ENFORCE later."
+          ]
+        }
+      ]
+    },
+    {
+      "heading": "Three questions",
+      "blocks": [
+        {
+          "p": "So we can write down what the relay keeps outside GitHub and how it would be put back after a problem:"
+        },
+        {
+          "numbered": [
+            "Are the relay's CloudWatch logs still kept for 90 days?",
+            "Is a copy of the function's settings (its environment variables and configuration) kept anywhere outside AWS, and if so, where?",
+            "Do you keep a backup of the Lambda function itself, beyond its code in our GitHub repository?"
+          ]
+        }
+      ]
+    }
+  ],
+  "enables": "MyMISMO for a full room at the Winter Summit: survey answers are kept in S3 instead of being lost when many people answer at once, the per-address limits fit a room on one hotel wifi, and the 15-minute copy of check-ins to GitHub stays well inside its time limit. With the mismo.org address, people at companies that block cloud addresses can reach our polls and forms.",
+  "reaches": "Nothing new. The same S3 bucket and GitHub repositories as request 14.",
+  "verifyAfter": "Opening the relay's mismo.org address followed by /version in a browser should show the same version as the AWS address.",
+  "rollbackAfter": "The mismo.org address can stay: it changes nothing until we move our tools to it.",
+  "summary": "Code update to mismo-save-relay, the relay's mismo.org address, and answers to three questions",
+  "returnAlso": "and the relay's mismo.org address, and the answers to the three questions",
+  "sentSeparately": []
+}
