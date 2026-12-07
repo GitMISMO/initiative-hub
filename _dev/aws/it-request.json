@@ -1,160 +1,67 @@
 {
-  "about": "The IT request for the relay request now waiting for MBA IT (LIVE.json \"pending\"). make-it-doc.mjs turns it into the Word document Jonna sends Marlon (MBA IT); the Monday relay job in GitMISMO/mismo-connections runs it every Monday. The commit, fingerprint, date, rollback and links come from LIVE.json, never from here. When a change bundled into the pending request needs anything new set up on AWS (a setting, a schedule, a permission), add it here in the same commit. Plain words: IT reads this, not developers. `back ticks` mark code; **double stars** bold.",
-  "request": 14,
+  "about": "The IT request for the NEXT relay request, written while the one before it is still with MBA IT (Jonna, Dec 6, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here.",
+  "request": 15,
   "requestedBy": "Jonna Critchley",
-  "requests": "One: a code update, with setup for MyMISMO and Cloudflare",
+  "requests": "Two: a code update with the relay's mismo.org address, and one Microsoft 365 approval; plus three questions",
   "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
   "neededBy": "As soon as possible",
-  "intro": "This replaces the request 12 document we sent earlier. It bundles requests 12, 13 and 14 into one update, so there is a single code change to make: the function's new code, plus what MyMISMO (MISMO's new summit app) needs, which is a private S3 bucket, a few settings and two schedules. Requests 13 and 14 need nothing new beyond the code. About 45 minutes, in the order below.",
+  "intro": "Three things, about 20 minutes. First, a code update: it lets a whole room at our summits use MyMISMO, MISMO's summit app, on one hotel wifi with 100 or more name tag scanners at once. It needs no new settings, keys or schedules. Second, the relay's address on a mismo.org name, because some member companies' web filters block the plain AWS address. Third, one approval on the Microsoft 365 side (not AWS) so MISMO's Failure Watcher can see which step of a failed Power Automate flow went wrong. Fourth, three short questions about what AWS keeps for the relay, so we can write it down.",
   "steps": [
-    {
-      "heading": "Create the S3 bucket",
-      "blocks": [
-        {
-          "numbered": [
-            "Create a new S3 bucket in the relay's account and region, for example `mismo-mymismo-live`.",
-            "Block all public access, turn versioning on, and use the default encryption (SSE-S3).",
-            "Give the relay's Lambda execution role access to that bucket only, with this policy (use the bucket's real name if different):"
-          ]
-        },
-        {
-          "code": "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    { \"Effect\": \"Allow\",\n      \"Action\": [\"s3:GetObject\", \"s3:PutObject\"],\n      \"Resource\": \"arn:aws:s3:::mismo-mymismo-live/*\" },\n    { \"Effect\": \"Allow\",\n      \"Action\": \"s3:ListBucket\",\n      \"Resource\": \"arn:aws:s3:::mismo-mymismo-live\" }\n  ]\n}"
-        }
-      ]
-    },
-    {
-      "heading": "Add the settings",
-      "blocks": [
-        {
-          "p": "On the function: **Configuration → Environment variables → Edit**. Add:"
-        },
-        {
-          "table": {
-            "head": [
-              "Variable",
-              "Value"
-            ],
-            "codeFirst": true,
-            "rows": [
-              [
-                "MYMISMO_BUCKET",
-                "The bucket's name"
-              ],
-              [
-                "MYMISMO_VAPID_PUBLIC",
-                "Made with the command below"
-              ],
-              [
-                "MYMISMO_VAPID_PRIVATE",
-                "Made with the same command. Keep it only here."
-              ],
-              [
-                "MYMISMO_GITHUB_TOKEN",
-                "We'll send this separately. MyMISMO works without it, at up to 250 saves an hour."
-              ],
-              [
-                "MEDIA_SIGNUPS_FLOW_URL",
-                "We'll send this separately. Until this and the key below are set, the sign-up forms work as they do today."
-              ],
-              [
-                "MEDIA_SIGNUPS_FLOW_KEY",
-                "We'll send this separately."
-              ],
-              [
-                "EDGE_SECRET",
-                "The value Cloudflare sends in the X-MISMO-Edge header on the relay's Cloudflare address (you set both, so it never has to be emailed). Until it is set, nothing changes. Once it is, the relay logs anything that didn't come through Cloudflare but still accepts it."
-              ]
-            ]
-          }
-        },
-        {
-          "p": "**TURNSTILE_SECRET_KEY** is already set (you added it on Nov 30), so there is nothing to add for Turnstile. If you also added **TURNSTILE_SECRET** for the earlier request 12 document, you can delete it: this code reads TURNSTILE_SECRET_KEY."
-        },
-        {
-          "p": "Leave **EDGE_ENFORCE** unset for now. Once our apps have moved to the Cloudflare address and the log shows nothing still coming in on the old AWS address, we'll ask you to add EDGE_ENFORCE with the value `1`. From then on the old address refuses everything except `/version`. That is a settings change only, with no new code."
-        },
-        {
-          "p": "To make the two MYMISMO_VAPID values, run this once, for example in AWS CloudShell, and paste each line's value into its variable:"
-        },
-        {
-          "code": "node -e \"const c=require('crypto').createECDH('prime256v1');c.generateKeys();const k=c.getPrivateKey();const d=Buffer.concat([Buffer.alloc(32-k.length),k]);console.log('MYMISMO_VAPID_PUBLIC='+c.getPublicKey().toString('base64url'));console.log('MYMISMO_VAPID_PRIVATE='+d.toString('base64url'))\""
-        },
-        {
-          "p": "Copy all of it, from node to EOF, and paste it in one go."
-        }
-      ]
-    },
     {
       "heading": "Replace the code",
       "replaceCode": true
     },
     {
-      "heading": "Add two schedules",
+      "heading": "The relay's mismo.org address",
       "blocks": [
         {
-          "p": "In **EventBridge Scheduler**, two schedules that run the same function with a fixed input:"
+          "p": "Some member companies' web filters block the relay's plain AWS address (…lambda-url.us-east-1.on.aws), so their people can't open our meeting polls and forms. A mismo.org name fixes that."
         },
         {
-          "table": {
-            "head": [
-              "Schedule",
-              "Input (JSON)",
-              "What it does"
-            ],
-            "codeCols": [
-              0,
-              1
-            ],
-            "rows": [
-              [
-                "rate(15 minutes)",
-                "{\"mymismoMirror\": true}",
-                "Copies check-ins to GitHub for other tools"
-              ],
-              [
-                "rate(5 minutes)",
-                "{\"mymismoWgRemind\": true}",
-                "Workgroup meeting reminders"
-              ]
-            ]
-          }
-        },
-        {
-          "p": "The relay accepts these only from a schedule, never from a web request."
+          "bullets": [
+            "If the Cloudflare address you set up with request 14 is already on a mismo.org name (for example `relay.mismo.org`), there is nothing to do here: just tell us the address.",
+            "If it isn't, please give it one, through Cloudflare the same way: a proxied mismo.org name in front of the Lambda function URL that sends the X-MISMO-Edge header with EDGE_SECRET and the caller's address in X-Client-IP, exactly as in request 14.",
+            "Keep every route and the CORS settings exactly as they are, and leave **EDGE_ENFORCE** unset. We move our tools to the new address ourselves and will ask for EDGE_ENFORCE later."
+          ]
         }
       ]
     },
     {
-      "heading": "Two quick checks",
+      "heading": "One Microsoft 365 approval (not AWS)",
       "blocks": [
         {
-          "bullets": [
-            "Runtime: Node.js 22.x (20.x is fine too). The code uses S3's conditional writes, which the AWS SDK built into the runtime has had since late 2024. If saves to the bucket fail with a parameter error, tell us.",
-            "Account concurrency (Lambda console) should be 1,000, the usual default. If it's lower, please ask AWS to raise it, so a room signing in at once isn't turned away."
+          "p": "MISMO's Failure Watcher flow needs to read which step of a failed Power Automate flow went wrong. It uses Microsoft's **HTTP with Microsoft Entra ID** connector, which in our tenant says \"Consent Required\" until a Global Administrator approves it for the Power Automate service."
+        },
+        {
+          "numbered": [
+            "Following Microsoft's steps for that connector (\"Authorize the app to act on behalf of a signed-in user\", https://learn.microsoft.com/connectors/webcontentsv2), run Microsoft's **ManagePermissionGrant.ps1** script (PowerShell 7) as a Global Administrator.",
+            "For the resource **Power Automate service** (`https://service.flow.microsoft.com/`), grant the read-only delegated scope **Flows.Read.All** only.",
+            "Tell us once it's done. Nothing else in Microsoft 365 changes; it still only sees what the signed-in person can already see."
+          ]
+        }
+      ]
+    },
+    {
+      "heading": "Three questions",
+      "blocks": [
+        {
+          "p": "So we can write down what the relay keeps outside GitHub and how it would be put back after a problem:"
+        },
+        {
+          "numbered": [
+            "Are the relay's CloudWatch logs still kept for 90 days?",
+            "Is a copy of the function's settings (its environment variables and configuration) kept anywhere outside AWS, and if so, where?",
+            "Do you keep a backup of the Lambda function itself, beyond its code in our GitHub repository?"
           ]
         }
       ]
     }
   ],
-  "enables": "MyMISMO, MISMO's new summit app, ahead of the Winter Summit: attendee sign-in, the directory and messages, alerts, name tag check-in, surveys and photos. Also a public help form for MISMO Link and extra security checks in several tools. It also gets the relay ready for its Cloudflare address: it checks Cloudflare's X-MISMO-Edge header against EDGE_SECRET (logging only, until EDGE_ENFORCE), takes the caller's address from X-Client-IP only when that header matches, checks Turnstile tokens on the public forms once each is switched on (using TURNSTILE_SECRET_KEY, and only tokens issued for resources.mismo.org), and sends anyone who opens the address in a browser to www.mismo.org. It also keeps staff and attendees signed in to MyMISMO the way other phone apps do, and lets registration-desk staff give an attendee a one-time sign-in code. Request 13 adds MISMO Link's Model Explorer subscription application and portal. Request 14 lets MISMO's other public forms, the ones that send straight to Power Automate (some with large attached files), use the same Cloudflare check through a one-time form pass.",
-  "reaches": "The new S3 bucket, and four of MISMO's private GitHub repositories it hasn't used before: huddle-data, mymismo-data, marketing-hq-data and summit-hq-data. Nothing else new: MISMO's Power Automate flows will call the relay's own address to check a form pass.",
-  "verifyAfter": "After an hour, the function's Monitor tab should show both schedules running without errors. Once the Cloudflare address is live, opening it in a browser should land on www.mismo.org.",
-  "rollbackAlso": "and turn off the two schedules",
-  "rollbackAfter": "Leave the bucket and settings as they are, and tell us: we'll move MyMISMO's data back.",
-  "summary": "Code update to mismo-save-relay, the S3 bucket, the settings and two schedules",
-  "returnAlso": "and the bucket's name",
-  "sentSeparately": [
-    {
-      "name": "MYMISMO_GITHUB_TOKEN",
-      "what": "MyMISMO's own GitHub key, from a GitHub account other than MISMOGH (a second key from MISMOGH shares its hourly limit). Fine-grained, GitMISMO, only mymismo-data and marketing-hq-data, Contents read and write. Optional: without it MyMISMO is held to 250 saves an hour."
-    },
-    {
-      "name": "MEDIA_SIGNUPS_FLOW_URL",
-      "what": "The address of the \"MISMO Matters Sign-Ups\" Power Automate flow (its HTTP trigger), the same one the forms post to today."
-    },
-    {
-      "name": "MEDIA_SIGNUPS_FLOW_KEY",
-      "what": "A long random value (40 characters or more) you make and keep; the Sign-Ups flow will check for the same value once the forms move to the relay."
-    }
-  ]
+  "enables": "MyMISMO for a full room at the Winter Summit: survey answers are kept in S3 instead of being lost when many people answer at once, the per-address limits fit a room on one hotel wifi, and the 15-minute copy of check-ins to GitHub stays well inside its time limit. With the mismo.org address, people at companies that block cloud addresses can reach our polls and forms.",
+  "reaches": "Nothing new. The same S3 bucket and GitHub repositories as request 14.",
+  "verifyAfter": "Opening the relay's mismo.org address followed by /version in a browser should show the same version as the AWS address.",
+  "rollbackAfter": "The mismo.org address can stay: it changes nothing until we move our tools to it.",
+  "summary": "Code update to mismo-save-relay, the relay's mismo.org address, the Power Automate connector approval, and answers to three questions",
+  "returnAlso": "and the relay's mismo.org address, confirmation of the Power Automate connector approval, and the answers to the three questions",
+  "sentSeparately": []
 }
