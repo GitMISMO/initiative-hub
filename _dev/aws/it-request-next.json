@@ -1,0 +1,22 @@
+{
+  "about": "The IT request for the NEXT relay request, written while the one before it is still with MBA IT (Jonna, Dec 6, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here.",
+  "requestedBy": "Jonna Critchley",
+  "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
+  "neededBy": "As soon as possible",
+  "request": 16,
+  "requests": "One: a code update",
+  "intro": "One thing, about 10 minutes: a code update that lets someone already signed in to MyMISMO, MISMO's summit app, play its Trivia game without a second emailed code. It needs no new settings, keys or schedules.",
+  "enables": "People already signed in to MyMISMO start Trivia without a second emailed code.",
+  "reaches": "Nothing new. The same S3 bucket and GitHub repositories as before.",
+  "verifyAfter": "Opening https://api.resources.mismo.org/version in a browser should show the new version.",
+  "rollbackAfter": "Nothing else to undo.",
+  "summary": "Code update to mismo-save-relay: Trivia with the MyMISMO sign-in you already have",
+  "returnAlso": "",
+  "sentSeparately": [],
+  "steps": [
+    {
+      "heading": "Replace the code",
+      "replaceCode": true
+    }
+  ]
+}

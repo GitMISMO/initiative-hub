@@ -4,6 +4,8 @@
 
 At the start of every session, read GitMISMO/mismo-connections (README.md and CHANGE-NOTICES.md) and follow it. Before building or changing an app, read its BUILD-STANDARDS.md.
 
+**A relay request Jonna has sent to MBA IT is never changed (Dec 7, 2026).** `_dev/aws/LIVE.json` `pending.sent` says when she sent it. After that, don't re-freeze it, don't rebuild its IT document and don't edit `it-request.json` for it: new relay code (and its IT wording, in `it-request-next.json`) goes in the next request, which the Monday job makes once the sent one is deployed. Always name MBA's relay request numbers (MBA Relay Request 15), not a system's own request numbers. Request 15 was re-frozen with MyMISMO's request 25 seventeen minutes after Jonna sent it; it was put back and request 25 moved to Request 16.
+
 This file exists so a new Claude Code session (or a fresh `opusplan` planning pass)
 can pick this project up without re-deriving conventions that were already worked
 out, sometimes the hard way, across many earlier sessions in Claude.ai.

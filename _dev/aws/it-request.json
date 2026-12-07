@@ -5,7 +5,7 @@
   "requests": "Two: a code update with MyMISMO's alert keys, and one Microsoft 365 approval; plus two follow-ups from request 14 and three questions",
   "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
   "neededBy": "As soon as possible",
-  "intro": "Five things, about 25 minutes. First, a code update: it lets a whole room at our summits use MyMISMO, MISMO's summit app, on one hotel wifi with 100 or more name tag scanners at once, and lets someone already signed in to MyMISMO play its Trivia game without a second emailed code. It needs no new settings, keys or schedules. Second, MyMISMO's alert keys from request 14: the private one looks missing, so alerts still answer as if neither were set. Third, one approval on the Microsoft 365 side (not AWS) so our Failure Watcher can see which step of a failed Power Automate flow went wrong. Fourth, two follow-ups from your request 14 note: the Cloudflare rate limit for the Winter Summit, and the old October 9 schedule. Fifth, three questions about backups.",
+  "intro": "Five things, about 25 minutes. First, a code update: it lets a whole room at our summits use MyMISMO, MISMO's summit app, on one hotel wifi with 100 or more name tag scanners at once. It needs no new settings, keys or schedules. Second, MyMISMO's alert keys from request 14: the private one looks missing, so alerts still answer as if neither were set. Third, one approval on the Microsoft 365 side (not AWS) so our Failure Watcher can see which step of a failed Power Automate flow went wrong. Fourth, two follow-ups from your request 14 note: the Cloudflare rate limit for the Winter Summit, and the old October 9 schedule. Fifth, three questions about backups.",
   "steps": [
     {
       "heading": "Replace the code",
@@ -79,7 +79,7 @@
       ]
     }
   ],
-  "enables": "MyMISMO for a full room at the Winter Summit: survey answers are kept in S3 instead of being lost when many people answer at once, the per-address limits fit a room on one hotel wifi, the 15-minute copy of check-ins to GitHub stays well inside its time limit, alerts work, and people already signed in to MyMISMO start Trivia without a second emailed code. The Failure Watcher can name the step that failed in a Power Automate flow.",
+  "enables": "MyMISMO for a full room at the Winter Summit: survey answers are kept in S3 instead of being lost when many people answer at once, the per-address limits fit a room on one hotel wifi, the 15-minute copy of check-ins to GitHub stays well inside its time limit, and alerts work. The Failure Watcher can name the step that failed in a Power Automate flow.",
   "reaches": "Nothing new. The same S3 bucket and GitHub repositories as request 14.",
   "verifyAfter": "Opening https://api.resources.mismo.org/version in a browser should show the new version, the same as the AWS address. Opening https://api.resources.mismo.org/mymismo/push/ready should answer ok: true, not NOT_FOUND.",
   "rollbackAfter": "The alert keys and the Cloudflare limit can stay as they are: neither changes anything for the older code.",
