@@ -5004,6 +5004,50 @@ async function mm15Verify(event, proj, headers) {
   return respond(200, { token, me: { id, name: me.name }, expiresAt: new Date(exp * 1000).toISOString() });
 }
 
+/* --- relay request 25 (Jonna, Dec 7, 2026: "why would i have to sign in again for the trivia if i'm already signed in"):
+ * someone already signed in to MyMISMO, as a summit attendee (the emailed attendee code) or as MISMO staff, a facilitator
+ * or a contractor (MISMO Resources, or MyMISMO's own staff session from request 23), gets a Trivia player token straight
+ * from that sign-in, with no second code. The player is the same one an emailed Trivia code for that address gives
+ * (mm15IdOf(email)), so scores, Head to Head games and contacts carry over. No email is sent. */
+async function mm25Session(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body || {}, now = Date.now();
+  if (!mmAllowed('t-verify', mmIp(event), MM15_LIMITS.verify, now)) return respond(429, { error: 'TOO_MANY', message: 'Too many tries from here. Please wait a few minutes.' });
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const signIn = respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' });
+  if (!auth.startsWith('Bearer ')) return signIn;
+  const raw = auth.slice(7).trim();
+  let email = '', full = '';
+  const at = verifyToken(raw, mmSecret());
+  if (!at.error && at.kind === 'mymismo-attendee') {
+    const w = mmWho(headers); if (w.error) return w.error;
+    if (w.review) return respond(403, { error: 'NOT_ALLOWED', message: 'Use the Trivia sign-in.' });
+    email = String(w.email || '').toLowerCase(); full = mmStr(w.name, 120);
+  } else {
+    let t = verifyToken(raw, process.env.AUTH_SECRET);
+    if (t.error || t.kind) t = mm23Session(headers) || t;
+    if (t.error || !t.sub || t.kind) return signIn;
+    const dir = await loadAccess(); if (dir.error) return mm15Busy();
+    const person = personByEmail(dir.people, t.sub);
+    if (!person || isExpired(person) || tokenIsStale(t, person)) return signIn;
+    email = String(t.sub).toLowerCase(); full = mmStr(person.name || '', 120);
+  }
+  if (!mmEmailOk(email)) return signIn;
+  const words = String(full).trim().split(/\s+/).filter(Boolean);
+  const name = mm15Show(b.first || words[0] || '', b.last || (words.length > 1 ? words[words.length - 1] : ''));
+  if (name && mm15Bad(name, await mm15Words().catch(() => []))) return respond(400, { error: 'NOT_ALLOWED_WORDS', problems: ['Please use your real name.'] });
+  const id = mm15IdOf(email);
+  const p = await updateRepoJson(proj.repo, proj.branch || 'main', MM15.players, d => {
+    const docs = mm15Docs(d), cur = docs[id];
+    docs[id] = { name: (cur && cur.name && !b.first) ? cur.name : (name || (cur && cur.name) || 'Player'), joined: (cur && cur.joined) || now, at: now };
+    return d;
+  }, 'MyMISMO Trivia player signed in (from their MyMISMO sign-in)').catch(() => null);
+  if (!p || p.error) return mm15Busy();
+  const me = p.data.docs[id], exp = Math.floor((now + 180 * 86_400_000) / 1000);
+  const token = signToken({ kind: 'mymismo-player', sub: id, n: me.name, iat: Math.floor(now / 1000), exp }, mm15Secret());
+  return respond(200, { token, me: { id, name: me.name }, expiresAt: new Date(exp * 1000).toISOString() });
+}
+
 /* --- the ranked Board (Jonna, Nov 25, 2026): the monthly leaderboard is each player's best Board ---------------------
  * Six categories, five squares (200 to 1,000; 200 and 400 lean on Medium questions, 600 up on Hard). A right answer adds
  * the square's value, a wrong one takes it away, and letting the 20-second clock run out costs nothing. One hidden square
@@ -5392,7 +5436,7 @@ async function mm15Route(method, subPath, event, proj, headers) {
   if (!proj || proj.key !== MM_PROJECT) return respond(404, { error: 'NOT_FOUND' });
   const raw = await mm15RawWithSettings(proj).catch(() => null); if (!raw) return respond(404, { error: 'NOT_FOUND' });
   if (!process.env.AUTH_SECRET) return respond(500, { error: 'NO_AUTH_SECRET' });
-  const want = { '/trivia/ready': 'GET', '/trivia/board': 'GET', '/trivia/champ': 'GET', '/trivia/code': 'POST', '/trivia/verify': 'POST',
+  const want = { '/trivia/ready': 'GET', '/trivia/board': 'GET', '/trivia/champ': 'GET', '/trivia/code': 'POST', '/trivia/verify': 'POST', '/trivia/session': 'POST',
     '/trivia/play': 'GET', '/trivia/play/start': 'POST', '/trivia/play/pick': 'POST', '/trivia/play/answer': 'POST', '/trivia/play/end': 'POST', '/trivia/play/wager': 'POST', '/trivia/play/say': 'POST', '/trivia/play/skip': 'POST',
     '/trivia/champ/start': 'POST', '/trivia/champ/pick': 'POST', '/trivia/champ/answer': 'POST', '/trivia/delete': 'POST',
     '/trivia/h2h': 'GET', '/trivia/h2h/players': 'GET', '/trivia/h2h/challenge': 'POST', '/trivia/h2h/find': 'POST', '/trivia/h2h/play': 'POST', '/trivia/h2h/decline': 'POST', '/trivia/h2h/contact': 'POST' }[subPath];
@@ -5403,6 +5447,7 @@ async function mm15Route(method, subPath, event, proj, headers) {
   if (subPath === '/trivia/champ') return mm15Champ(event, proj, headers, raw);
   if (subPath === '/trivia/code') return mm15Code(event, proj, headers);
   if (subPath === '/trivia/verify') return mm15Verify(event, proj, headers);
+  if (subPath === '/trivia/session') return mm25Session(event, proj, headers);   /* relay request 25 */
   if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN', message: 'MyMISMO only works from MISMO’s own site.' });
   const who = mm15Who(headers); if (who.error) return who.error;
   if (subPath === '/trivia/play' || subPath.startsWith('/trivia/play/')) return mm15Play(method, subPath === '/trivia/play' ? '' : subPath.slice('/trivia/play/'.length), event, proj, headers, who);
