@@ -1462,3 +1462,9 @@ mymismo entry of projects.json AND both MYMISMO_VAPID_PUBLIC and MYMISMO_VAPID_P
 reg values on Dec 7). On Dec 7 the mymismo entry had `push: true` but /push/ready still answered NOT_FOUND, so the VAPID
 values from request 14's setup look missing or cut short: Request 15's IT document now asks IT to check them (and make
 the pair if needed). Trivia, survey, scan and photos are projects.json switches (no IT), turned on only with Jonna's OK.
+**Switched on Dec 7, 2026 (CN-356, CN-353; approved by Jonna):** mymismo-data `trivia/questions.json` now holds the
+Jeopardy!-style bank ({ questions, finals } copied as-is from GitMISMO/mymismo data/trivia-draft.json at 460c0e3 or later:
+356 questions with clue and responses, 30 finals; private repo), and the mymismo entry of projects.json has `"trivia": true`,
+`"survey": true`, `"scan": true` and `"photos": true` (GitMISMO.github.io a13a278). Checked unsigned the same day: /trivia/ready
+answers ok, /survey/answer INVALID, /scan/touchpoints and /photos/* SIGN_IN (none NOT_FOUND). Push stays off until IT sets the
+VAPID pair (Request 15). The relay round clock is still 3 minutes until Request 15 (MyMISMO request 24) makes it 2.
