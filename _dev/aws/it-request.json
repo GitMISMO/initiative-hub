@@ -2,10 +2,10 @@
   "about": "The IT request for the NEXT relay request, written while the one before it is still with MBA IT (Jonna, Dec 6, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here.",
   "request": 15,
   "requestedBy": "Jonna Critchley",
-  "requests": "Two: a code update with the relay's mismo.org address, and one Microsoft 365 approval; plus three questions",
+  "requests": "Two: a code update with the relay's mismo.org address and MyMISMO's alert keys, and one Microsoft 365 approval; plus three questions",
   "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
   "neededBy": "As soon as possible",
-  "intro": "Three things, about 20 minutes. First, a code update: it lets a whole room at our summits use MyMISMO, MISMO's summit app, on one hotel wifi with 100 or more name tag scanners at once. It needs no new settings, keys or schedules. Second, the relay's address on a mismo.org name, because some member companies' web filters block the plain AWS address. Third, one approval on the Microsoft 365 side (not AWS) so MISMO's Failure Watcher can see which step of a failed Power Automate flow went wrong. Fourth, three short questions about what AWS keeps for the relay, so we can write it down.",
+  "intro": "Five things, about 25 minutes. First, a code update: it lets a whole room at our summits use MyMISMO, MISMO's summit app, on one hotel wifi with 100 or more name tag scanners at once. It needs no new settings, keys or schedules. Second, a check that MyMISMO's two alert keys from request 14 are set (alerts still answer as if they were missing). Third, the relay's address on a mismo.org name, because some member companies' web filters block the plain AWS address. Fourth, one approval on the Microsoft 365 side (not AWS) so MISMO's Failure Watcher can see which step of a failed Power Automate flow went wrong. Fifth, three short questions about what AWS keeps for the relay, so we can write it down.",
   "steps": [
     {
       "heading": "Replace the code",
@@ -23,6 +23,26 @@
             "If it isn't, please give it one, through Cloudflare the same way: a proxied mismo.org name in front of the Lambda function URL that sends the X-MISMO-Edge header with EDGE_SECRET and the caller's address in X-Client-IP, exactly as in request 14.",
             "Keep every route and the CORS settings exactly as they are, and leave **EDGE_ENFORCE** unset. We move our tools to the new address ourselves and will ask for EDGE_ENFORCE later."
           ]
+        }
+      ]
+    },
+    {
+      "heading": "MyMISMO's alert keys (left over from request 14)",
+      "blocks": [
+        {
+          "p": "Since request 14 went live, MyMISMO's alert routes (for example /mymismo/push/ready) still answer NOT_FOUND. The code turns them on only when both MYMISMO_VAPID_PUBLIC and MYMISMO_VAPID_PRIVATE are set on mismo-save-relay and make a valid key pair, so one of them looks missing or cut short."
+        },
+        {
+          "bullets": [
+            "Please check that both variables are set. If they are, and each is pasted whole, there is nothing to do; just tell us.",
+            "If either is missing, make the pair once with the command below (for example in AWS CloudShell) and paste each line's value into its variable. Keep MYMISMO_VAPID_PRIVATE only in the Lambda's settings."
+          ]
+        },
+        {
+          "code": "node -e \"const c=require('crypto').createECDH('prime256v1');c.generateKeys();const k=c.getPrivateKey();const d=Buffer.concat([Buffer.alloc(32-k.length),k]);console.log('MYMISMO_VAPID_PUBLIC='+c.getPublicKey().toString('base64url'));console.log('MYMISMO_VAPID_PRIVATE='+d.toString('base64url'))\""
+        },
+        {
+          "p": "Copy all of it, from node to EOF, and paste it in one go."
         }
       ]
     },
@@ -59,9 +79,9 @@
   ],
   "enables": "MyMISMO for a full room at the Winter Summit: survey answers are kept in S3 instead of being lost when many people answer at once, the per-address limits fit a room on one hotel wifi, and the 15-minute copy of check-ins to GitHub stays well inside its time limit. With the mismo.org address, people at companies that block cloud addresses can reach our polls and forms.",
   "reaches": "Nothing new. The same S3 bucket and GitHub repositories as request 14.",
-  "verifyAfter": "Opening the relay's mismo.org address followed by /version in a browser should show the same version as the AWS address.",
+  "verifyAfter": "Opening the relay's mismo.org address followed by /version in a browser should show the same version as the AWS address. Opening the relay's address followed by /mymismo/push/ready should answer ok: true, not NOT_FOUND.",
   "rollbackAfter": "The mismo.org address can stay: it changes nothing until we move our tools to it.",
-  "summary": "Code update to mismo-save-relay, the relay's mismo.org address, the Power Automate connector approval, and answers to three questions",
+  "summary": "Code update to mismo-save-relay, the relay's mismo.org address, MyMISMO's two alert keys (if missing), the Power Automate connector approval, and answers to three questions",
   "returnAlso": "and the relay's mismo.org address, confirmation of the Power Automate connector approval, and the answers to the three questions",
   "sentSeparately": []
 }
