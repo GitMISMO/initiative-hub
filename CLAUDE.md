@@ -1452,3 +1452,13 @@ the Lambda timeout stays at 20 seconds or more. List it first in Request 15's IT
 Also for Request 15: the mismo.org address for the relay (rq-sched-domain on Team HQ's Relay and AWS Requests).
 
 Jonna (Dec 5, 2026): put these three questions for MBA IT in the next request's IT document (it-request.json), not in a separate email: (1) Are the relay's CloudWatch logs still kept 90 days? (2) Is a copy of the function's settings kept anywhere outside AWS, and where? (3) Does IT keep a backup of the Lambda itself beyond the code in GitHub? Put the answers into GitMISMO/mismo-connections relay-requests/RELAY-GUIDE.md.
+
+**Request 14's MyMISMO routes, checked live Dec 7, 2026 (CN-353, CN-354).** Request 14 (be81a3fd) carries all of them:
+push (MyMISMO requests 16 and 19), trivia, the summit survey (request 21), scan and photos (request 17). Each is switched
+on separately, and answers NOT_FOUND (the same as an unknown route) until it is: `/push/*` needs `"push": true` on the
+mymismo entry of projects.json AND both MYMISMO_VAPID_PUBLIC and MYMISMO_VAPID_PRIVATE set as a valid pair on the Lambda
+(`mm14pushOn`); `/trivia/*` and `/staff/trivia` need `"trivia": true`; `/survey/*` and `/staff/survey` need `"survey": true`;
+`/scan/*` needs `"scan": true` and `/photos/*` `"photos": true` (with the attendee feed carrying reg, CN-055: it does, 235
+reg values on Dec 7). On Dec 7 the mymismo entry had `push: true` but /push/ready still answered NOT_FOUND, so the VAPID
+values from request 14's setup look missing or cut short: Request 15's IT document now asks IT to check them (and make
+the pair if needed). Trivia, survey, scan and photos are projects.json switches (no IT), turned on only with Jonna's OK.
