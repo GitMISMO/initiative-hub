@@ -1,89 +1,77 @@
 {
-  "about": "The IT request for the NEXT relay request, written while the one before it is still with MBA IT (Jonna, Dec 6, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here.",
-  "request": 15,
+  "about": "The IT request for the NEXT relay request (MBA Relay Request 16), written while Request 15 is still with MBA IT (Jonna, Dec 6, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here. Add each later change for Request 16 as its own step (CN-381 added the MyMISMO check-ins check, Dec 7, 2026; CN-398 added MyMISMO's relay request 26 to the code update, Dec 8, 2026; CN-406 added the webinar sign-up form to the code and the www.mismo.org hostname step, Dec 8, 2026; CN-408 added MyMISMO's relay request 27 to the code update, Dec 8, 2026; CN-409 added the my.mismo.org redirect step in Cloudflare, Dec 8, 2026; CN-411 added MyMISMO's relay request 28 to the code update, Dec 8, 2026).",
+  "request": 16,
   "requestedBy": "Jonna Critchley",
-  "requests": "Two: a code update with MyMISMO's alert keys, and one Microsoft 365 approval; plus two follow-ups from request 14 and three questions",
+  "requests": "A code update (MyMISMO: staff use their own sign-in for My Profile, and one phone with a bad notification key no longer stops notifications for everyone, and the MISMO team edits each summit's survey questions; MISMO's webinar sign-up form), one check in the relay's logs and settings (MyMISMO's live check-ins list), and two Cloudflare settings (add www.mismo.org to Turnstile; my.mismo.org as a redirect to MyMISMO's get-the-app page)",
   "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
-  "neededBy": "As soon as possible",
-  "intro": "Five things, about 25 minutes. First, a code update: it lets a whole room at our summits use MyMISMO, MISMO's summit app, on one hotel wifi with 100 or more name tag scanners at once, and lets someone already signed in to MyMISMO play its Trivia game without a second emailed code. It needs no new settings, keys or schedules. Second, MyMISMO's alert keys from request 14: the private one looks missing, so alerts still answer as if neither were set. Third, one approval on the Microsoft 365 side (not AWS) so our Failure Watcher can see which step of a failed Power Automate flow went wrong. Fourth, two follow-ups from your request 14 note: the Cloudflare rate limit for the Winter Summit, and the old October 9 schedule. Fifth, three questions about backups.",
+  "neededBy": "Before the Winter Summit",
+  "intro": "Four things. First, a code update to mismo-save-relay: MISMO staff, facilitators and contractors already signed in to MyMISMO, MISMO's summit app, and registered for the summit, get their attendee sign-in without a second emailed code. It also fixes MyMISMO's phone notifications: when one phone on the list has a saved key that can't be used, that phone is skipped and dropped from the list, instead of the Summit Alert, MISMO news notification or workgroup reminder stopping with an error for everyone. And the MISMO team can now edit each summit's survey questions in MyMISMO (kept in GitHub, not the S3 bucket). The same update also takes the webinar sign-up form on www.mismo.org. It needs no new settings, keys or schedules. Second, one check: since Request 15, MyMISMO's live list of summit check-ins (GET /mymismo/scan/checkins) answers 502 UNAVAILABLE for a signed-in MISMO admin, while reading a single file works. That route, and the 15-minute copy of check-ins to GitHub that Meeting Trackers and Member 360 read, are the only parts that list a folder in MyMISMO's S3 bucket, so it looks like a missing setting or permission. Third, one Cloudflare setting: the Turnstile widget set up on Nov 30 works only on resources.mismo.org, so the I'm-not-a-robot box on www.mismo.org pages says Unable to connect to website. Fourth, one more Cloudflare setting: a short address, my.mismo.org, that sends people to MyMISMO's get-the-app page. It doesn't load today because it has no DNS record.",
   "steps": [
     {
       "heading": "Replace the code",
       "replaceCode": true
     },
     {
-      "heading": "MyMISMO's alert keys (left over from request 14)",
+      "heading": "MyMISMO's check-ins list answers 502 (a check in the logs and settings)",
       "blocks": [
         {
-          "p": "Since request 14 went live, MyMISMO's alert routes (for example /mymismo/push/ready) still answer NOT_FOUND. The code turns them on only when both MYMISMO_VAPID_PUBLIC and MYMISMO_VAPID_PRIVATE are set on mismo-save-relay and make a valid key pair. Your Dec 7 note lists MYMISMO_VAPID_PUBLIC as set but not MYMISMO_VAPID_PRIVATE, so the private one looks missing."
+          "p": "On the live relay, GET /mymismo/scan/checkins?summit=nola (and summit=slc) answers 502 with {\"error\": \"UNAVAILABLE\"} for a signed-in MISMO admin, while single-file reads answer 200. The relay answers that way when it can't list the summit's check-ins folder: either S3 refused the listing or GitHub's folder read failed."
         },
         {
-          "bullets": [
-            "Please make a new pair with the command below (for example in AWS CloudShell) and paste each line's value into its variable, replacing the public one that's there now. The two must come from the same run. Nobody has turned on MyMISMO alerts yet, so a new pair affects no one.",
-            "Keep MYMISMO_VAPID_PRIVATE only in the Lambda's settings."
+          "numbered": [
+            "In CloudWatch Logs for **mismo-save-relay**, find a GET /mymismo/scan/checkins request and the error logged with it (for example AccessDenied from S3, or a GitHub error), and please send us the error text.",
+            "In **Configuration › Environment variables**, confirm `MYMISMO_BUCKET` is set to `mismo-mymismo-live`.",
+            "Confirm the function's execution role allows `s3:ListBucket` on `arn:aws:s3:::mismo-mymismo-live` (the bucket itself, not only `arn:aws:s3:::mismo-mymismo-live/*`), alongside the `s3:GetObject` and `s3:PutObject` it already has on the objects. This was step 2 of the S3 set-up for MyMISMO's live files.",
+            "In **EventBridge › Schedules** (or Rules), confirm the schedule that sends `{\"mymismoMirror\": true}` to mismo-save-relay runs every 15 minutes, is enabled, and that its recent runs show no errors in the function's logs."
           ]
         },
         {
-          "code": "node -e \"const c=require('crypto').createECDH('prime256v1');c.generateKeys();const k=c.getPrivateKey();const d=Buffer.concat([Buffer.alloc(32-k.length),k]);console.log('MYMISMO_VAPID_PUBLIC='+c.getPublicKey().toString('base64url'));console.log('MYMISMO_VAPID_PRIVATE='+d.toString('base64url'))\""
-        },
-        {
-          "p": "Copy all of it, from node to EOF, and paste it in one go."
+          "p": "It's done when GET https://api.resources.mismo.org/mymismo/scan/checkins?summit=nola, signed in as a MISMO admin, answers 200 with {items, now} instead of 502. We can run that check ourselves once you tell us what you changed."
         }
       ]
     },
     {
-      "heading": "One Microsoft 365 approval (not AWS)",
+      "heading": "Add www.mismo.org to the Turnstile widget (Cloudflare)",
       "blocks": [
         {
-          "p": "MISMO's Failure Watcher flow needs to read which step of a failed Power Automate flow went wrong. It uses Microsoft's **HTTP with Microsoft Entra ID** connector, which in our tenant says \"Consent Required\" until a Global Administrator approves it for the Power Automate service."
+          "p": "On Nov 30 you set up the Cloudflare Turnstile site key the relay's public forms use, limited to resources.mismo.org. Forms on www.mismo.org now show the same I'm-not-a-robot box: the Teach Boot Camp page (www.mismo.org/events/bootcamp-instructor) and MISMO's webinar sign-up pop-up. Today the box there shows Unable to connect to website."
         },
         {
           "numbered": [
-            "Following Microsoft's steps for that connector (\"Authorize the app to act on behalf of a signed-in user\", https://learn.microsoft.com/connectors/webcontentsv2), run Microsoft's **ManagePermissionGrant.ps1** script (PowerShell 7) as a Global Administrator.",
-            "For the resource **Power Automate service** (`https://service.flow.microsoft.com/`), grant the read-only delegated scope **Flows.Read.All** only.",
-            "Tell us once it's done. Nothing else in Microsoft 365 changes; it still only sees what the signed-in person can already see."
+            "In the Cloudflare dashboard, open **Turnstile** and the widget you created on Nov 30 (the one whose secret key is `TURNSTILE_SECRET_KEY` on mismo-save-relay).",
+            "Under **Hostname Management**, add `www.mismo.org` beside `resources.mismo.org`, and save. Keep the same widget: the site key and secret key stay as they are.",
+            "If you ever set `TURNSTILE_HOSTNAMES` on mismo-save-relay, please add `www.mismo.org` to it as well (comma-separated). If it isn't set, nothing to do: the new code takes both addresses."
           ]
+        },
+        {
+          "p": "It's done when the I'm-not-a-robot box on www.mismo.org/events/bootcamp-instructor shows a tick instead of Unable to connect to website. We can check that ourselves once you tell us it's saved."
         }
       ]
     },
     {
-      "heading": "Two follow-ups from request 14 (Cloudflare and the old schedule)",
+      "heading": "Add my.mismo.org as a redirect to MyMISMO (Cloudflare)",
       "blocks": [
         {
-          "p": "From your Dec 7 note on request 14, so they're on the ticket too:"
+          "p": "We'd like my.mismo.org to be MyMISMO's short address, to print on signs and slides at our summits. Today it doesn't load: there is no DNS record for it. It only needs to send people on to MyMISMO's get-the-app page, https://resources.mismo.org/mymismo/ (on a computer that page shows a QR code and the steps; on a phone it shows the install screen). Nothing on mismo-save-relay changes."
         },
         {
           "numbered": [
-            "Cloudflare rate limit for the Winter Summit, January 11 to 14, 2027 (InterContinental New Orleans): several hundred attendees will use MyMISMO on the hotel wifi, which will likely share one address, so 300 requests a minute per address could block them. Please raise it to about 3,000 a minute per address from January 10 to 15, or for the paths that start /mymismo/ only.",
-            "The older EventBridge schedule from October 9 that also invokes the relay (mismo_relay): the new code only acts on mismo-relay-mirror and mismo-relay-wg-remind, so please turn mismo_relay off (don't delete it yet). If nothing misses it in a week, it can go."
+            "In the Cloudflare dashboard, open the **mismo.org** zone and go to **DNS › Records**.",
+            "Add a record for `my` (my.mismo.org) and turn **Proxy status** on (orange cloud, Proxied). It only has to be proxied so the redirect below can answer it: an `AAAA` record with the value `100::` is the usual placeholder for a redirect-only name (an `A` record to `192.0.2.1` works the same way).",
+            "Go to **Rules › Redirect Rules** and create a rule (for example named MyMISMO short address): **When incoming requests match** Hostname equals `my.mismo.org`; **Then** a Static redirect to the URL `https://resources.mismo.org/mymismo/`, status code **302** (temporary), without keeping the path or query string. Deploy it."
           ]
         },
         {
-          "p": "EDGE_ENFORCE stays unset for now. We're moving our tools to api.resources.mismo.org and will confirm before December 21 that it can be turned on that day."
-        }
-      ]
-    },
-    {
-      "heading": "Three questions",
-      "blocks": [
-        {
-          "p": "So we can write down what the relay keeps outside GitHub and how it would be put back after a problem:"
-        },
-        {
-          "numbered": [
-            "Are the relay's CloudWatch logs still kept for 90 days?",
-            "Is a copy of the function's settings (its environment variables and configuration) kept anywhere outside AWS, and if so, where?",
-            "Do you keep a backup of the Lambda function itself, beyond its code in our GitHub repository?"
-          ]
+          "p": "It's done when opening https://my.mismo.org on a phone lands on MyMISMO's install screen (and on a computer, on the page with the QR code). We can check that ourselves once you tell us it's saved."
         }
       ]
     }
   ],
-  "enables": "MyMISMO for a full room at the Winter Summit: survey answers are kept in S3 instead of being lost when many people answer at once, the per-address limits fit a room on one hotel wifi, the 15-minute copy of check-ins to GitHub stays well inside its time limit, alerts work, and people already signed in to MyMISMO start Trivia without a second emailed code. The Failure Watcher can name the step that failed in a Power Automate flow.",
-  "reaches": "Nothing new. The same S3 bucket and GitHub repositories as request 14.",
-  "verifyAfter": "Opening https://api.resources.mismo.org/version in a browser should show the new version, the same as the AWS address. Opening https://api.resources.mismo.org/mymismo/push/ready should answer ok: true, not NOT_FOUND.",
-  "rollbackAfter": "The alert keys and the Cloudflare limit can stay as they are: neither changes anything for the older code.",
-  "summary": "Code update to mismo-save-relay, MyMISMO's two alert keys, the Power Automate connector approval, two follow-ups from request 14 (Cloudflare rate limit for the Winter Summit, the old schedule) and answers to three questions",
-  "returnAlso": "and confirmation of the alert keys, the Power Automate connector approval, the Cloudflare limit and the old schedule, and the answers to the three questions",
+  "enables": "MISMO staff, facilitators and contractors open My Profile in MyMISMO with the sign-in they already have. A Summit Alert, MISMO news notification or workgroup reminder reaches every phone even if one phone on the list has a bad key. The MISMO team sets each summit's survey questions without a code change. MyMISMO's Attendance Now shows who has checked in at the summit as it happens, and the check-ins reach Meeting Trackers and Member 360 every 15 minutes. People can sign up for MISMO's webinars and apply to teach at Boot Camp on www.mismo.org with the I'm-not-a-robot check working. my.mismo.org works as MyMISMO's short address, sending people straight to its get-the-app page.",
+  "reaches": "Nothing new. The same S3 bucket (mismo-mymismo-live), GitHub repositories and Power Automate sign-ups flow as Request 15, and the Turnstile widget already set up, plus one new name in the mismo.org Cloudflare zone, my.mismo.org, which only redirects to resources.mismo.org/mymismo/.",
+  "verifyAfter": "Signed in as a MISMO admin, GET https://api.resources.mismo.org/mymismo/scan/checkins?summit=nola should answer 200 with {items, now}, not 502 UNAVAILABLE. MyMISMO's new route, POST https://api.resources.mismo.org/mymismo/att/session, should answer with an error naming the problem (for example SIGN_IN when not signed in) rather than NOT_FOUND. GET https://api.resources.mismo.org/mymismo/survey/questions?summit=nola should answer 200 with the summit's survey questions, not NOT_FOUND. On www.mismo.org/events/bootcamp-instructor, the I'm-not-a-robot box should show a tick, not Unable to connect to website. Opening https://my.mismo.org on a phone should land on MyMISMO's install screen (a 302 redirect to https://resources.mismo.org/mymismo/).",
+  "rollbackAfter": "A ListBucket permission or a corrected setting can stay as it is: it changes nothing for the older code. www.mismo.org can stay on the Turnstile widget: it changes nothing for the older code. The my.mismo.org record and redirect rule can stay as they are: they don't touch the relay.",
+  "summary": "Code update to mismo-save-relay (MyMISMO staff sign-in for My Profile; one bad phone key no longer stops MyMISMO notifications for everyone; the MISMO team edits each summit's survey questions; no new settings) and a check of why MyMISMO's check-ins list answers 502 (logs, MYMISMO_BUCKET, s3:ListBucket on mismo-mymismo-live, the 15-minute mirror schedule); the webinar sign-up form in the code; and www.mismo.org added to the Turnstile widget's hostnames; and my.mismo.org added in Cloudflare as a proxied record with a 302 Redirect Rule to https://resources.mismo.org/mymismo/",
+  "returnAlso": "and the error the logs showed for GET /mymismo/scan/checkins, and what was changed for it",
   "sentSeparately": []
 }
