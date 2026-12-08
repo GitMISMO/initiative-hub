@@ -1470,3 +1470,6 @@ Jeopardy!-style bank ({ questions, finals } copied as-is from GitMISMO/mymismo d
 `"survey": true`, `"scan": true` and `"photos": true` (GitMISMO.github.io a13a278). Checked unsigned the same day: /trivia/ready
 answers ok, /survey/answer INVALID, /scan/touchpoints and /photos/* SIGN_IN (none NOT_FOUND). Push stays off until IT sets the
 VAPID pair (Request 15). The relay round clock is still 3 minutes until Request 15 (MyMISMO request 24) makes it 2.
+**Workgroup meeting reminders switched on Dec 7, 2026 (CN-372, approved by Jonna):** the mymismo entry has `"wgRemind": true`
+(GitMISMO.github.io 5082ad4). Nothing is sent until IT sets MYMISMO_VAPID_PUBLIC and MYMISMO_VAPID_PRIVATE (MBA Relay Request 15);
+checked unsigned the same day: /mymismo/push/ready still answers NOT_FOUND, as before.
