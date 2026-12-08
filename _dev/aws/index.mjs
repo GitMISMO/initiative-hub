@@ -3578,6 +3578,44 @@ async function mmCode(event, proj, headers) {
   return fine;
 }
 
+/* --- relay request 26 (Jonna, Dec 8, 2026: "if i'm staff or contractor why do i still have to sign into my profile"):
+ * MISMO staff, facilitators and contractors already signed in to MyMISMO (a MISMO Resources sign-in, or MyMISMO's own
+ * staff session from request 23) who are registered for the summit get their attendee sign-in from that sign-in, with no
+ * emailed code. The registration is matched the way an emailed code matches it (the staff roster address and its
+ * registration are one person), and an @mismo.org address also matches the same name at @mba.org, and the reverse.
+ * Not registered: 404 NOT_REGISTERED, and the app shows the attendee list as it does today. Nothing is emailed. */
+async function mm26Session(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body || {}, now = Date.now(), summit = mmStr(b.summit, 31);
+  if (!mmAllowed('verify', mmIp(event), MM_LIMITS.verify, now)) return respond(429, { error: 'TOO_MANY', message: 'Too many tries from here. Please wait a few minutes.' });
+  const signIn = respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' });
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  if (!auth.startsWith('Bearer ') || !MM_SUMMIT.test(summit)) return signIn;
+  let t = verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET);
+  if (t.error || t.kind) t = mm23Session(headers) || t;
+  if (t.error || !t.sub || t.kind) return signIn;
+  const dir = await loadAccess(); if (dir.error) return respond(502, { error: 'UNAVAILABLE', message: 'Sign-in is briefly unavailable. Please try again in a minute.' });
+  const staff = personByEmail(dir.people, t.sub);
+  if (!staff || isExpired(staff) || tokenIsStale(t, staff)) return signIn;
+  const feed = await mmFeed(proj); const s = !feed.error && feed.summits[summit];
+  if (!s || !mmOpen(s, now)) return respond(404, { error: 'NOT_REGISTERED', message: 'Attendee sign-in isn’t open for this summit.' });
+  const email = String(t.sub).toLowerCase(), m = /^([^@]+)@(mismo|mba)\.org$/.exec(email);
+  const tries = [email].concat(m ? [m[1] + '@' + (m[2] === 'mismo' ? 'mba' : 'mismo') + '.org'] : []);
+  let regEmail = '', person = null;
+  for (const e of tries) { const x = s.people.get(e); if (x) { regEmail = e; person = x; break; } }
+  if (!person) return respond(404, { error: 'NOT_REGISTERED', message: 'You’re not on the registration list for this summit.' });
+  const pid = person.dir ? mmIdOf(summit, person.dir) : mmIdOf(summit, regEmail), reg = person.dir ? s.people.get(person.dir) : person;
+  const p = await updateRepoJson(proj.repo, proj.branch || 'main', mmPeoplePath(summit), d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    if (!d.docs[pid] || d.docs[pid].deleted) d.docs[pid] = { name: `${reg.first} ${reg.last}`.trim(), title: reg.title, company: reg.company, about: '', linkedin: '', hidden: false, blocked: [], joined: now, at: now };
+    return d;
+  }, 'MyMISMO attendee signed in (from their MISMO staff sign-in)').catch(() => null);
+  if (!p || p.error) return respond(502, { error: 'UNAVAILABLE', message: 'Sign-in is briefly unavailable. Please try again in a minute.' });
+  const exp = Math.floor((now + MM23_ATT_DAYS * 86_400_000) / 1000), me = p.data.docs[pid];
+  const token = signToken({ kind: 'mymismo-attendee', sub: pid, s: summit, e: regEmail, n: me.name, iat: Math.floor(now / 1000), exp }, mmSecret());
+  return respond(200, { token, me: mmMe(pid, me, regEmail), expiresAt: new Date(exp * 1000).toISOString() });
+}
+
 async function mmVerify(event, proj, headers) {
   const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
   const b = pre.body, now = Date.now();
@@ -6090,6 +6128,7 @@ async function route(event, context) {
     if (subPath === '/att/ready') return method === 'GET' ? mmReady(proj) : respond(405, { error: 'METHOD' });
     if (subPath === '/att/code') return method === 'POST' ? mmCode(event, proj, headers) : respond(405, { error: 'METHOD' });
     if (subPath === '/att/verify') return method === 'POST' ? mmVerify(event, proj, headers) : respond(405, { error: 'METHOD' });
+    if (subPath === '/att/session') return method === 'POST' ? mm26Session(event, proj, headers) : respond(405, { error: 'METHOD' });   /* relay request 26 */
     if (subPath === '/att/renew') return method === 'POST' ? mm23Renew(event, proj, headers) : respond(405, { error: 'METHOD' });   /* relay request 23 */
     if (subPath === '/att/slides' || subPath === '/att/slide') return method === 'GET' ? mm14slides(event, proj, headers, subPath) : respond(405, { error: 'METHOD' });   /* relay request 14 */
     const ok = { '/att/me': 'GET', '/att/directory': 'GET', '/att/messages': 'GET', '/att/profile': 'PUT', '/att/block': 'POST', '/att/message': 'POST', '/att/report': 'POST', '/att/delete': 'POST', '/att/photo': 'GET', '/att/my-photo': 'PUT' }[subPath];

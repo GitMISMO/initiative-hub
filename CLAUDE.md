@@ -1473,3 +1473,13 @@ VAPID pair (Request 15). The relay round clock is still 3 minutes until Request 
 **Workgroup meeting reminders switched on Dec 7, 2026 (CN-372, approved by Jonna):** the mymismo entry has `"wgRemind": true`
 (GitMISMO.github.io 5082ad4). Nothing is sent until IT sets MYMISMO_VAPID_PUBLIC and MYMISMO_VAPID_PRIVATE (MBA Relay Request 15);
 checked unsigned the same day: /mymismo/push/ready still answers NOT_FOUND, as before.
+
+**MBA Relay Request 16, code item (CN-398, from CN-397, approved by Jonna Dec 8, 2026): MyMISMO's relay request 26, staff
+use their own sign-in for My Profile.** One route, POST `/mymismo/att/session` (`mm26Session` in index.mjs; from GitMISMO/mymismo
+`_internal/relay-request-26/relay-request-26-mymismo-staff-attendee.patch`, applied cleanly after request 25): MISMO staff,
+facilitators and contractors signed in to MyMISMO and registered for the summit get their attendee sign-in with no emailed
+code (@mismo.org and @mba.org match as one person); otherwise 404 NOT_REGISTERED. Nothing emailed; no new settings, keys or
+AWS setup. `test-mymismo26.mjs` (12 checks) is in the suites and in `run-suites-in-s3.mjs`. Its IT wording is in
+`it-request-next.json` beside the CN-381 check-ins check. Request 15 (sent Dec 7, 2026) is untouched. Note: `test-ask.mjs`
+fails two checks on a machine with ANTHROPIC_API_KEY set in its environment (it expects no key); run it with
+`env -u ANTHROPIC_API_KEY`.
