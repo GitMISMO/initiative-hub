@@ -1493,3 +1493,11 @@ www.mismo.org by default (`TURNSTILE_HOSTNAMES` unset on the Lambda), so a token
 webinar pop-up isn't refused. `it-request-next.json` has a step asking MBA IT (Marlon) to add www.mismo.org to the Turnstile
 widget's hostnames. Checks: test-r13-forms.mjs (webinar-signup and frame-regulators), test-r12-edge.mjs (a www.mismo.org token).
 Until Request 16 is deployed the pop-ups post straight to the flow; marketing-hq's `"turnstile"` stays off until its pages send the token.
+
+**MBA Relay Request 16, code item (CN-408, from MyMISMO, approved by Jonna Dec 8, 2026): MyMISMO's relay request 27, one
+phone's bad push key no longer stops notifications for everyone.** In `mm14push` (index.mjs), a subscription whose saved key
+can't be used (right length, not a point on the curve) or whose endpoint isn't a URL now returns 410, so that phone is
+skipped and dropped from the list like one that turned notifications off; Summit Alerts, MISMO news notifications and
+workgroup reminders still reach everyone else. From GitMISMO/mymismo `_internal/relay-request-27` (f18ad3d,
+`relay-request-27-mymismo-push-bad-key.patch`, applied cleanly after request 26). No new settings, keys or AWS setup.
+`test-mymismo27.mjs` (5 checks) is in the suites and in `run-suites-in-s3.mjs`; its IT wording is in `it-request-next.json`.

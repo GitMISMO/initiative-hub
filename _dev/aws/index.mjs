@@ -3873,8 +3873,11 @@ export function mm14encrypt(payload, p256dh, authSecret, salt = randomBytes(16),
   return Buffer.concat([salt, rs, Buffer.from([65]), asPub, ct]);
 }
 async function mm14push(sub, payload, v, now) {
-  const aud = new URL(sub.endpoint).origin;
-  const body = mm14encrypt(payload, sub.keys.p256dh, sub.keys.auth);
+  /* relay request 27 (Dec 8, 2026, MyMISMO's go-live test): a phone whose saved key can't be used (not a point on the curve)
+   * used to stop the whole send with an error, so nobody got the alert, the news or the reminder. Now that one phone is
+   * skipped and dropped from the list (410, like a phone that turned notifications off) and everyone else still gets it. */
+  let aud, body;
+  try { aud = new URL(sub.endpoint).origin; body = mm14encrypt(payload, sub.keys.p256dh, sub.keys.auth); } catch (e) { return 410; }
   try {
     const r = await fetch(sub.endpoint, { method: 'POST', body, headers: {
       Authorization: `vapid t=${mm14jwt(aud, v, now)}, k=${v.pub}`, 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: 'high' } });
