@@ -1501,3 +1501,12 @@ skipped and dropped from the list like one that turned notifications off; Summit
 workgroup reminders still reach everyone else. From GitMISMO/mymismo `_internal/relay-request-27` (f18ad3d,
 `relay-request-27-mymismo-push-bad-key.patch`, applied cleanly after request 26). No new settings, keys or AWS setup.
 `test-mymismo27.mjs` (5 checks) is in the suites and in `run-suites-in-s3.mjs`; its IT wording is in `it-request-next.json`.
+
+**MBA Relay Request 16, code item (CN-411, from MyMISMO, approved by Jonna Dec 8, 2026): MyMISMO's relay request 28, the
+MISMO team edits each summit's survey questions.** New routes GET /mymismo/survey/questions (no sign-in), GET and POST
+/mymismo/staff/survey/questions (the mymismo entry's alertSenders); POST /mymismo/survey/answer checks answers against a
+summit's own copy once it has one (a summit with no edited copy takes answers as before); GET /mymismo/staff/survey also
+returns the questions. Stored in GitMISMO/mymismo-data `survey-def/<summit>.json` (GitHub, not the S3 bucket); locked
+except for wording after a survey's first answer. From GitMISMO/mymismo `_internal/relay-request-28` (dbef3d6,
+`relay-request-28-mymismo-survey-questions.patch`, applied cleanly after request 27). No new settings, keys or AWS setup.
+`test-mymismo28.mjs` (37 checks) is in the suites and in `run-suites-in-s3.mjs`; its IT wording is in `it-request-next.json`.

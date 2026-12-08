@@ -4233,7 +4233,8 @@ async function mm21Answer(event, proj, headers) {
   const s = feed.summits[summit]; if (!s) return respond(404, { error: 'NO_SUMMIT' });
   const first = Date.parse(s.first + 'T00:00:00Z'), last = Date.parse(s.last + 'T00:00:00Z');
   if ((Number.isFinite(first) && now < first - 86_400_000) || (Number.isFinite(last) && now > last + 15 * 86_400_000)) return respond(409, { error: 'CLOSED', message: 'This survey is closed.' });
-  const c = mm21clean(b.answers); if (c.error) return respond(400, { error: 'INVALID', problems: [c.error] });
+  const def = await mm28Load(proj, summit); if (def.error) return respond(502, { error: 'UNAVAILABLE' });   /* relay request 28 */
+  const c = def.stored ? mm28Valid(def.surveys[survey], b.answers) : mm21clean(b.answers); if (c.error) return respond(400, { error: 'INVALID', problems: [c.error] });
   const draw = b.drawing == null || b.drawing === '' ? '' : mmStr(b.drawing, 254).toLowerCase();
   if (draw && !mmEmailOk(draw)) return respond(400, { error: 'INVALID', problems: ['That email doesn’t look right.'] });
   const key = createHash('sha256').update('mymismo-survey:' + summit + ':' + device).digest('hex').slice(0, 20), branch = proj.branch || 'main';
@@ -4264,9 +4265,157 @@ async function mm21Results(event, proj, headers) {
     const docs = Object.values((r.data && r.data.docs) || {}).sort((a, b) => a.at - b.at);
     out[v] = { count: docs.length, responses: docs.map(d => ({ answers: d.answers, at: d.at })) };
   }
+  const def = await mm28Load(proj, summit); if (def.error) return respond(502, { error: 'UNAVAILABLE' });   /* relay request 28: the questions travel with the answers */
+  { const feed = await mmFeed(proj), sm = !feed.error && feed.summits[summit]; out.questions = mm28Named(def.surveys, sm && sm.name); out.edited = def.at; }
   const dr = await readFile(proj.repo, branch, mm21Draw(summit));
   out.drawing = Object.values((dr.data && dr.data.docs) || {}).map(d => d.email).filter(Boolean);
   return respond(200, out);
+}
+
+/* --- relay request 28: the summit surveys' questions become data the MISMO team edits (Jonna, Dec 8, 2026) -------------
+ * Each summit keeps its own copy of both surveys in GitMISMO/mymismo-data at survey-def/<summit>.json (GitHub, not S3:
+ * edits are rare and GitHub keeps every earlier version). A summit with no copy yet uses MM28_DEFAULT, the questions MISMO
+ * asked at the Winter and Fall 2026 Summits, word for word, so editing one summit never changes another.
+ *   GET  /mymismo/survey/questions?summit=<id>           (no sign-in) -> { summit, edited, surveys }   for the app
+ *   GET  /mymismo/staff/survey/questions?summit=<id>     (alertSenders) -> the same, plus { locked: { sessions, experience } }
+ *   POST /mymismo/staff/survey/questions { summit, survey, title, lead, qs }   (alertSenders) -> { ok, surveys }
+ * Question kinds: one (pick one), several (pick several, up to max), yesno, rate (1 to 5 per row, or N/A), text, top3
+ * (Tuesday's General Sessions, from the agenda: the app fills the choices), draw (the gift card drawing, at most one).
+ * Choices and rating rows carry ids; answers name the ids, so a wording fix never changes what earlier answers meant.
+ * when: [question id, choice id] shows a question only after that answer (e.g. only to virtual attendees).
+ * Locked once a survey has its first answer: after that only wording (title, lead, question text, choice and row labels)
+ * can change; questions can't be added, removed, reordered or changed in kind, choices, required or when.
+ * The staff results (GET /mymismo/staff/survey) now carry questions: { sessions, experience } with the answers. */
+const MM28_KINDS = ['one', 'several', 'yesno', 'rate', 'text', 'top3', 'draw'], MM28_OPT = /^[a-z0-9_]{1,20}$/;
+const mm28Def = s => `survey-def/${s}.json`;
+const mm28o = list => list.map((t, i) => ({ id: String.fromCharCode(97 + i), t }));
+function MM28_DEFAULT() {
+  return {
+    sessions: { title: 'Rate Tuesday\u2019s General Sessions', lead: 'MISMO is "for the industry, by the industry." Share your "Top 3" favorites from Tuesday\u2019s sessions and the content you\u2019d like next time.', qs: [
+      { id: 'q1', kind: 'top3', req: true, q: 'Please select the "Top 3" Sessions from Tuesday that you found most valuable.' },
+      { id: 'q2', kind: 'one', req: true, q: 'How well did the event meet your expectations?', opts: mm28o(['Exceeded Expectations', 'Met Expectations', 'Fell Short of Expectations']) },
+      { id: 'q3', kind: 'one', req: true, q: 'Did you gain actionable insights or ideas you can use in your work?', opts: mm28o(['Yes', 'Somewhat', 'No']) },
+      { id: 'q4', kind: 'text', req: false, q: 'If you could suggest a panel session for the Next Summit, what would it be?' }] },
+    experience: { title: 'Share Your Summit Experience', lead: 'Your opinion really matters to us. The MISMO Summits are meant to serve you and your needs, so let us know how.', qs: [
+      { id: 'mode', kind: 'one', req: true, q: 'How did you attend?', opts: [{ id: 'in_person', t: 'In Person' }, { id: 'virtual', t: 'Virtually' }] },
+      { id: 'q1', kind: 'one', req: true, q: 'Overall, how satisfied were you with the {summit}?', opts: mm28o(['Very Satisfied', 'Satisfied', 'Neutral', 'Dissatisfied', 'Very Dissatisfied']) },
+      { id: 'q2', kind: 'yesno', req: true, q: 'Would you recommend the event to a colleague?', opts: [{ id: 'yes', t: 'Yes' }, { id: 'no', t: 'No' }] },
+      { id: 'q2why', kind: 'text', req: false, q: 'If not, why?', when: ['q2', 'no'] },
+      { id: 'q3', kind: 'text', req: false, q: 'How was the virtual experience? Please note pros/cons', when: ['mode', 'virtual'] },
+      { id: 'q4', kind: 'rate', req: false, q: 'Please rate the value of each Summit component using a scale of 1\u20135 (1 = Not valuable, 5 = Extremely valuable):', rows: mm28o(['Panels', 'Workgroups', 'Networking opportunities', 'Collaboration with industry partners', 'Workshops']) },
+      { id: 'q5', kind: 'text', req: false, q: 'Which topic or workgroup is most relevant to you and the work you do for your organization?' },
+      { id: 'q6', kind: 'text', req: false, q: 'What could we improve for future events?' },
+      { id: 'draw', kind: 'draw', req: false, q: 'Enter me in the drawing for a $50 gift card, awarded to a random survey respondent.' }] }
+  };
+}
+/* one survey's questions, checked and cleaned; { error } when something is wrong */
+export function mm28Check(v) {
+  if (!v || typeof v !== 'object') return { error: 'The survey is missing.' };
+  const title = mmStr(v.title, 120), lead = mmStr(v.lead, 400), qs = Array.isArray(v.qs) ? v.qs : null;
+  if (!title) return { error: 'The survey needs a title.' };
+  if (!qs || !qs.length || qs.length > 30) return { error: 'A survey has 1 to 30 questions.' };
+  const out = [], ids = new Set(); let draws = 0;
+  for (const [i, q] of qs.entries()) {
+    const n = 'Question ' + (i + 1) + ': ';
+    if (!q || typeof q !== 'object') return { error: n + 'missing.' };
+    const id = String(q.id || ''), kind = String(q.kind || ''), text = mmStr(q.q, 300);
+    if (!MM21_QID.test(id) || ids.has(id)) return { error: n + 'its id must be short, lowercase and unique.' };
+    if (!MM28_KINDS.includes(kind)) return { error: n + 'unknown kind.' };
+    if (!text) return { error: n + 'the question needs wording.' };
+    const c = { id, kind, req: kind !== 'draw' && q.req === true, q: text };
+    if (kind === 'one' || kind === 'several' || kind === 'yesno') {
+      const opts = Array.isArray(q.opts) ? q.opts : [], seen = new Set();
+      if (opts.length < 2 || opts.length > 20) return { error: n + 'needs 2 to 20 choices.' };
+      c.opts = [];
+      for (const o of opts) { const oid = String((o && o.id) || ''), t = mmStr(o && o.t, 120); if (!MM28_OPT.test(oid) || seen.has(oid) || !t) return { error: n + 'each choice needs a unique id and wording.' }; seen.add(oid); c.opts.push({ id: oid, t }); }
+      if (kind === 'yesno' && (c.opts.length !== 2 || c.opts[0].id !== 'yes' || c.opts[1].id !== 'no')) return { error: n + 'Yes/No has the choices yes and no.' };
+      if (kind === 'several') { const m = Number(q.max); c.max = Number.isInteger(m) && m >= 1 && m <= c.opts.length ? m : c.opts.length; }
+    }
+    if (kind === 'rate') {
+      const rows = Array.isArray(q.rows) ? q.rows : [], seen = new Set();
+      if (!rows.length || rows.length > 12) return { error: n + 'needs 1 to 12 things to rate.' };
+      c.rows = [];
+      for (const o of rows) { const oid = String((o && o.id) || ''), t = mmStr(o && o.t, 80); if (!MM28_OPT.test(oid) || seen.has(oid) || !t) return { error: n + 'each row needs a unique id and wording.' }; seen.add(oid); c.rows.push({ id: oid, t }); }
+    }
+    if (kind === 'draw' && ++draws > 1) return { error: 'Only one gift card drawing question.' };
+    if (q.when != null) {
+      const w = Array.isArray(q.when) ? q.when.map(String) : [], src = out.find(x => x.id === w[0]);
+      if (w.length !== 2 || !src || !src.opts || !src.opts.some(o => o.id === w[1])) return { error: n + '"show only when" must name an earlier pick-one or Yes/No question and one of its choices.' };
+      c.when = w;
+    }
+    ids.add(id); out.push(c);
+  }
+  return { survey: { title, lead, qs: out } };
+}
+/* what can't change once answers come in: everything but the wording */
+const mm28Shape = v => JSON.stringify(v.qs.map(q => [q.id, q.kind, q.req, q.when || null, q.max || null, (q.opts || []).map(o => o.id), (q.rows || []).map(o => o.id)]));
+async function mm28Load(proj, summit) {
+  const r = await readFile(proj.repo, proj.branch || 'main', mm28Def(summit));
+  if (r.status === 200 && r.data && r.data.surveys) return { stored: true, at: r.data.at || null, by: r.data.by || '', surveys: r.data.surveys };
+  if (r.status === 404) return { stored: false, at: null, by: '', surveys: MM28_DEFAULT() };
+  return { error: true };
+}
+async function mm28Answered(proj, summit) {
+  const out = {};
+  for (const v of MM21_SURVEYS) { const r = await readFile(proj.repo, proj.branch || 'main', mm21Path(summit, v)); if (r.status !== 200 && r.status !== 404) return null; out[v] = Object.keys((r.data && r.data.docs) || {}).length; }
+  return out;
+}
+const mm28Named = (surveys, name) => JSON.parse(JSON.stringify(surveys).replace(/\{summit\}/g, String(name || 'Summit').replace(/["\\]/g, '')));
+/* answers checked against a summit's own questions (only once that summit has its own copy) */
+export function mm28Valid(v, answers) {
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return { error: 'Answers must be a list of questions.' };
+  const out = {}, byId = new Map(v.qs.map(q => [q.id, q]));
+  for (const [k, a] of Object.entries(answers)) {
+    const q = byId.get(k); if (!q || q.kind === 'draw') return { error: 'Unknown question.' };
+    if (q.kind === 'one' || q.kind === 'yesno') { if (typeof a !== 'string' || !q.opts.some(o => o.id === a)) return { error: 'Unknown choice.' }; out[k] = a; }
+    else if (q.kind === 'several') { if (!Array.isArray(a) || a.length > q.max || new Set(a).size !== a.length || a.some(x => !q.opts.some(o => o.id === x))) return { error: 'Unknown choices.' }; if (a.length) out[k] = a; }
+    else if (q.kind === 'top3') { if (!Array.isArray(a) || a.length > 3 || a.some(x => typeof x !== 'string')) return { error: 'Pick up to 3.' }; const x = a.map(y => mmStr(y, 200)).filter(Boolean); if (x.length) out[k] = x; }
+    else if (q.kind === 'rate') { if (!a || typeof a !== 'object' || Array.isArray(a)) return { error: 'Unknown rating.' }; const r = {};
+      for (const [row, n] of Object.entries(a)) { if (!q.rows.some(o => o.id === row) || !(n === 'NA' || (Number.isInteger(n) && n >= 1 && n <= 5))) return { error: 'Ratings are 1 to 5 or NA.' }; r[row] = n; }
+      if (Object.keys(r).length) out[k] = r; }
+    else if (q.kind === 'text') { if (typeof a !== 'string') return { error: 'Unknown answer.' }; const x = mmStr(a, 2000); if (x) out[k] = x; }
+  }
+  return Object.keys(out).length ? { answers: out } : { error: 'The survey is empty.' };
+}
+async function mm28Staff(proj, headers) {
+  const raw = (await projects().catch(() => ({})))[MM_PROJECT]; if (!raw || raw.survey !== true) return { error: respond(404, { error: 'NOT_FOUND' }) };
+  if (headers['origin'] !== proj.origin) return { error: respond(403, { error: 'ORIGIN' }) };
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  const staff = (Array.isArray(raw.alertSenders) ? raw.alertSenders : []).map(x => String(x).toLowerCase());
+  if (t.error || !t.sub || t.kind || !staff.includes(String(t.sub).toLowerCase())) return { error: respond(403, { error: 'NOT_ALLOWED' }) };
+  const dir = await loadAccess(), person = !dir.error && personByEmail(dir.people, t.sub);
+  if (!person || isExpired(person) || tokenIsStale(t, person)) return { error: respond(401, { error: 'SIGN_IN' }) };
+  return { email: String(t.sub).toLowerCase(), name: person.name || '' };
+}
+async function mm28Questions(event, proj, headers, staffView) {
+  const raw = (await projects().catch(() => ({})))[MM_PROJECT]; if (!raw || raw.survey !== true) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] && headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  let who = null; if (staffView) { const s = await mm28Staff(proj, headers); if (s.error) return s.error; who = s; }
+  else if (!mmAllowed('have', mmIp(event), MM14_LIMITS.have, Date.now())) return respond(429, { error: 'TOO_MANY' });
+  const summit = mmStr((event.queryStringParameters || {}).summit, 31); if (!MM_SUMMIT.test(summit)) return respond(400, { error: 'INVALID' });
+  const d = await mm28Load(proj, summit); if (d.error) return respond(502, { error: 'UNAVAILABLE' });
+  if (!staffView) { const feed = await mmFeed(proj), s = !feed.error && feed.summits[summit]; return respond(200, { summit, edited: d.at, surveys: mm28Named(d.surveys, s && s.name) }); }
+  const n = await mm28Answered(proj, summit); if (!n) return respond(502, { error: 'UNAVAILABLE' });
+  return respond(200, { summit, edited: d.at, by: d.by, stored: d.stored, surveys: d.surveys, answers: n, locked: { sessions: n.sessions > 0, experience: n.experience > 0 } });
+}
+async function mm28Save(event, proj, headers) {
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const who = await mm28Staff(proj, headers); if (who.error) return who.error;
+  const b = pre.body || {}, summit = mmStr(b.summit, 31), survey = MM21_SURVEYS.includes(b.survey) ? b.survey : '';
+  if (!MM_SUMMIT.test(summit) || !survey) return respond(400, { error: 'INVALID' });
+  const n = await mm28Answered(proj, summit); if (!n) return respond(502, { error: 'UNAVAILABLE' });
+  const locked = respond(409, { error: 'LOCKED', message: 'This survey has answers, so only the wording can change: no adding, removing or reordering questions, and no changing choices, kinds or required.' });
+  const c = mm28Check(b); if (c.error) return n[survey] > 0 ? locked : respond(400, { error: 'INVALID', problems: [c.error] });
+  let refused = null;
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', mm28Def(summit), d => {
+    const cur = d && d.surveys ? d.surveys : MM28_DEFAULT();
+    if (n[survey] > 0 && mm28Shape(cur[survey]) !== mm28Shape(c.survey)) { refused = locked; throw new Error('locked'); }
+    return { summit, at: Date.now(), by: who.email, surveys: { ...cur, [survey]: c.survey } };
+  }, `MyMISMO: ${survey} survey questions for ${summit} edited by ${who.name || who.email}`).catch(() => (refused ? { refused } : { error: 'THROWN' }));
+  if (refused) return refused;
+  if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'That couldn\u2019t be saved just now. Please try again.' });
+  return respond(200, { ok: true, surveys: w.data.surveys });
 }
 
 /* --- relay request 17: name tag scanning and Summit Photos (Jonna, Nov 27, 2026) ------------------------------------
@@ -6087,6 +6236,12 @@ async function route(event, context) {
     if (!proj || proj.key !== MM_PROJECT) return respond(404, { error: 'NOT_FOUND' });
     if (method !== 'GET') return respond(405, { error: 'METHOD' });
     return mm17Stats(event, proj, headers);
+  }
+  if (subPath === '/survey/questions' || subPath === '/staff/survey/questions') {   /* relay request 28: editable survey questions */
+    const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
+    if (subPath === '/survey/questions') return method === 'GET' ? mm28Questions(event, mm, headers, false) : respond(405, { error: 'METHOD' });
+    if (method === 'GET') return mm28Questions(event, mm, headers, true);
+    return method === 'POST' ? mm28Save(event, mm, headers) : respond(405, { error: 'METHOD' });
   }
   if (subPath === '/survey/answer' || subPath === '/staff/survey') {   /* relay request 21: the summit survey */
     const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
