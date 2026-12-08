@@ -2,11 +2,6 @@
   "about": "Read by health-check.mjs (the Save Relay Health job). The fingerprints that are fine to see at /version: what IT last deployed, and the frozen request waiting for IT, so the day IT deploys it isn't a false alarm. Update after each deploy (the relay chat: Jonna's from Dec 2, 2026, taking over from Perry).",
   "url": "https://rgvdi67cg27o5kcmiytcqbqnrm0hmztx.lambda-url.us-east-1.on.aws",
   "live": {
-    "request": 14,
-    "commit": "4931092",
-    "fingerprint": "be81a3fd7ce635fea2479900eb98108ce89c28f3ce81a7fb9926d66c12f553ee"
-  },
-  "pending": {
     "request": 15,
     "commit": "3c9728f",
     "fingerprint": "b7f3fa8178598e6509a33fbed919480d717876a51485632fb34e853aeb042a61",
