@@ -46,7 +46,7 @@ const relay = await import(process.env.RELAY_FILE || './index.mjs'); const { han
 let failed = 0; const ok = (n, c, d) => { if (!c) failed++; console.log((c ? 'PASS ' : 'FAIL ') + n + (c || d === undefined ? '' : '  ' + JSON.stringify(d).slice(0, 300))); };
 const J = r => JSON.parse(r.body);
 put('Org/Config:projects.json', { hub: { repo: 'Org/Hub', origin: ORIGIN, writable: ['data/'] },
-  'marketing-hq': { repo: 'Org/Media', origin: ORIGIN, writable: ['data/'], formOrigins: [WWW] }, 'hub-requests': { repo: 'Org/Req', origin: ORIGIN, writable: ['data/'] } });
+  'marketing-hq': { repo: 'Org/Media', origin: ORIGIN, writable: ['data/'], formOrigins: [WWW], signupForms: ['subscribe', 'mismo-matters-unsubscribe', 'media-request', 'micdup-guest', 'work-product-download', 'ai-feedback', 'frame-regulators'] }, 'hub-requests': { repo: 'Org/Req', origin: ORIGIN, writable: ['data/'] } });
 put('Org/Accounts:access.json', { people });
 let ipN = 0;
 const send = (project, body, origin = ORIGIN, ip) => handler({ rawPath: `/${project}/signups/submit`, requestContext: { http: { method: 'POST', sourceIp: ip || '203.0.113.' + (++ipN % 250) } }, headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -56,6 +56,12 @@ ok('a subscribe from resources.mismo.org is passed on to the flow', r.statusCode
 ok('...with the relay’s key in a header, and without the robot-check fields', sent[0].headers['x-mismo-relay'] === 'relay-only-key' && !('startedAt' in sent[0].body) && !('website' in sent[0].body), sent[0]);
 r = await send('marketing-hq', form('work-product-download', { product: 'ULAD' }), WWW);
 ok('the Before You Download form from www.mismo.org (listed in formOrigins) goes through', r.statusCode === 200 && sent.length === 2, { s: r.statusCode, b: J(r) });
+r = await send('marketing-hq', form('webinar-signup', { webinar: 'Teach Boot Camp' }), WWW);
+ok('the webinar sign-up from www.mismo.org (built in since Request 16, CN-406) goes through', r.statusCode === 200 && sent.length === 3 && sent[2].body.form === 'webinar-signup', { s: r.statusCode, b: J(r) });
+sent.pop();
+r = await send('marketing-hq', form('frame-regulators'), WWW);
+ok('...and a form the project adds in signupForms still goes through beside the built-in ones', r.statusCode === 200 && sent.length === 3 && sent[2].body.form === 'frame-regulators', { s: r.statusCode, b: J(r) });
+sent.pop();
 r = await send('marketing-hq', form('subscribe'), 'https://evil.example');
 ok('any other site: 403 ORIGIN, nothing sent', r.statusCode === 403 && J(r).error === 'ORIGIN' && sent.length === 2);
 r = await send('marketing-hq', form('make-me-admin'));

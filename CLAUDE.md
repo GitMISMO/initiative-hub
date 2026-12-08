@@ -1483,3 +1483,13 @@ AWS setup. `test-mymismo26.mjs` (12 checks) is in the suites and in `run-suites-
 `it-request-next.json` beside the CN-381 check-ins check. Request 15 (sent Dec 7, 2026) is untouched. Note: `test-ask.mjs`
 fails two checks on a machine with ANTHROPIC_API_KEY set in its environment (it expects no key); run it with
 `env -u ANTHROPIC_API_KEY`.
+
+**MBA Relay Request 16, code item (CN-406, approved by Jonna Dec 8, 2026): the webinar sign-up and www.mismo.org on Turnstile.**
+`webinar-signup` (the webinar sign-up pop-up on www.mismo.org, CN-399, CN-400) is now one of the built-in forms of
+`/marketing-hq/signups/submit` (`SU_FORMS`), and a project's `signupForms` in projects.json now ADDS to the built-in list
+instead of replacing it (marketing-hq's list, which adds `frame-regulators`, was written before this form existed, so without
+that it would still refuse it; no projects.json change needed). The Turnstile hostname check now takes resources.mismo.org and
+www.mismo.org by default (`TURNSTILE_HOSTNAMES` unset on the Lambda), so a token from the Teach Boot Camp page (CN-393) or the
+webinar pop-up isn't refused. `it-request-next.json` has a step asking MBA IT (Marlon) to add www.mismo.org to the Turnstile
+widget's hostnames. Checks: test-r13-forms.mjs (webinar-signup and frame-regulators), test-r12-edge.mjs (a www.mismo.org token).
+Until Request 16 is deployed the pop-ups post straight to the flow; marketing-hq's `"turnstile"` stays off until its pages send the token.

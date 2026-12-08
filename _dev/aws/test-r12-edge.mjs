@@ -37,7 +37,7 @@ globalThis.fetch = async (url, opts) => {
   if (url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
     const f = new URLSearchParams(String(opts.body)); verifies.push(Object.fromEntries(f));
     if (VERIFY.mode === 'down') throw new Error('connect ETIMEDOUT');
-    return { status: 200, ok: true, json: async () => (VERIFY.mode === 'ok' && f.get('response') === 'good-token' ? { success: true, hostname: 'resources.mismo.org' } : f.get('response') === 'other-site' ? { success: true, hostname: 'example.com' } : { success: false, 'error-codes': ['invalid-input-response'] }) };
+    return { status: 200, ok: true, json: async () => (VERIFY.mode === 'ok' && f.get('response') === 'good-token' ? { success: true, hostname: 'resources.mismo.org' } : f.get('response') === 'other-site' ? { success: true, hostname: 'example.com' } : f.get('response') === 'www-token' ? { success: true, hostname: 'www.mismo.org' } : { success: false, 'error-codes': ['invalid-input-response'] }) };
   }
   if (!String(url).startsWith('https://api.github.com/')) return stub(url, opts);
   ghCalls++; inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
@@ -135,6 +135,8 @@ r = await req('glossary-data', '/suggestions/submit', { ip: '172.70.3.4', h: { .
 ok('a token Cloudflare rejects: 403 CHECK_FAILED', r.statusCode === 403 && J(r).error === 'CHECK_FAILED', { s: r.statusCode, b: J(r) });
 r = await req('glossary-data', '/suggestions/submit', { ip: '172.70.3.9', h: { ...ED, 'x-client-ip': '192.0.2.158', 'x-turnstile-token': 'other-site' }, body: term() });
 ok('a good token issued for another site (not resources.mismo.org): 403 CHECK_FAILED', r.statusCode === 403 && J(r).error === 'CHECK_FAILED', { s: r.statusCode, b: J(r) });
+r = await req('glossary-data', '/suggestions/submit', { ip: '172.70.3.10', h: { ...ED, 'x-client-ip': '192.0.2.159', 'x-turnstile-token': 'www-token' }, body: term() });
+ok('a good token issued on www.mismo.org (Request 16, CN-406): taken', r.statusCode === 200, { s: r.statusCode, b: J(r) });
 VERIFY.mode = 'down';
 r = await req('glossary-data', '/suggestions/submit', { ip: '172.70.3.5', h: { ...ED, 'x-client-ip': '192.0.2.154', 'x-turnstile-token': 'good-token' }, body: term() });
 ok('Cloudflare can’t be reached: 503 CHECK_UNAVAILABLE, nothing sent (never let through unchecked)', r.statusCode === 503 && J(r).error === 'CHECK_UNAVAILABLE', { s: r.statusCode, b: J(r) });

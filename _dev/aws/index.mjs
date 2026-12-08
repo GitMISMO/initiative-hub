@@ -2929,13 +2929,16 @@ async function askCheck(proj, who) {
  * address comes out of the pages. The relay checks, then passes the form on unchanged to the flow
  * (MEDIA_SIGNUPS_FLOW_URL) with a header only the relay knows (x-mismo-relay: MEDIA_SIGNUPS_FLOW_KEY); the flow turns
  * away anything without it. Checks: from resources.mismo.org or a site in the project's formOrigins (www.mismo.org);
- * form one of the project's signupForms (projects.json; by default subscribe, mismo-matters-unsubscribe,
- * media-request, micdup-guest, work-product-download, ai-feedback); the hidden field website empty and at least
+ * form one of the built-in forms (subscribe, mismo-matters-unsubscribe, media-request, micdup-guest,
+ * work-product-download, ai-feedback, and since MBA Relay Request 16 webinar-signup, the webinar sign-up pop-up on
+ * www.mismo.org: CN-399, CN-400, CN-406) or one the project adds in signupForms (projects.json; since Request 16 these
+ * are added to the built-in ones, not in place of them, so a project list written before a form was built in still
+ * takes it); the hidden field website empty and at least
  * 2 seconds on the page (startedAt), else answered as if accepted and passed on to no one; 20 an hour per address and
  * 600 an hour in all; 64 kB at most. Pictures keep their own flow ("MISMO Media - Request Files").
  * ===================================================================================== */
 const SU_PROJECT = 'marketing-hq', SU_MAX_BYTES = 65_536, SU_MIN_MS = 2000, SU_PER_IP = 20, SU_ALL = 600;
-const SU_FORMS = ['subscribe', 'mismo-matters-unsubscribe', 'media-request', 'micdup-guest', 'work-product-download', 'ai-feedback'];
+const SU_FORMS = ['subscribe', 'mismo-matters-unsubscribe', 'media-request', 'micdup-guest', 'work-product-download', 'ai-feedback', 'webinar-signup'];
 const suSeen = new Map(); let suAll = [];
 async function signupsSubmit(event, proj, headers) {
   const origin = headers['origin'];
@@ -2943,7 +2946,7 @@ async function signupsSubmit(event, proj, headers) {
   if (String(event.body || '').length > SU_MAX_BYTES) return respond(413, { error: 'TOO_LARGE' });
   const parsed = parseBody(event, SU_MAX_BYTES); if (parsed.error) return parsed.error;
   const b = parsed.body || {}, now = Date.now(), started = Number(b.startedAt);
-  const forms = proj.signupForms && proj.signupForms.length ? proj.signupForms : SU_FORMS;
+  const forms = SU_FORMS.concat(proj.signupForms || []);
   if (typeof b.form !== 'string' || !forms.includes(b.form)) return respond(400, { error: 'FORM', message: 'That form isn’t one this takes.' });
   if (String(b.website || '').trim() || !Number.isFinite(started) || now - started < SU_MIN_MS) return respond(200, { ok: true });   /* a robot: as if accepted, sent nowhere */
   const ip = callerIp(event);
@@ -5840,7 +5843,9 @@ export function __resetMyMismo15() { mm15BankCache.at = 0; mm15BankCache.value =
  *   EDGE_ENFORCE      "1": refuse requests that are not through the edge (403 EDGE). Anything else: log only.
  *   TURNSTILE_SECRET_KEY  Cloudflare Turnstile's secret key, which IT set on Nov 30 under this name (Marlon Dyer; the
  *                     older name TURNSTILE_SECRET is still read). The token must also come back for one of
- *                     TURNSTILE_HOSTNAMES (default resources.mismo.org, where IT limited the site key). A public form checks the token only when its
+ *                     TURNSTILE_HOSTNAMES (default resources.mismo.org and www.mismo.org: IT limited the site key to the first on
+ *                     Nov 30, and MBA Relay Request 16 asks IT to add www.mismo.org for the Teach Boot Camp page and the
+ *                     webinar sign-up, CN-406). A public form checks the token only when its
  *                     project in projects.json says "turnstile": true, so each form is switched on once it shows the
  *                     widget, never before. /ideas/attach needs no token: it takes the one-time ticket /ideas/submit gives.
  * The real caller address matters: the public forms allow a few sends an hour per address and MyMISMO 600 an hour, and
@@ -5873,7 +5878,7 @@ async function turnstileCheck(event, proj, subPath, headers) {
     const ip = callerIp(event); if (ip !== 'unknown') body.set('remoteip', ip);
     const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body, signal: AbortSignal.timeout(8000) });
     const j = await r.json().catch(() => ({}));
-    const hosts = String(process.env.TURNSTILE_HOSTNAMES || 'resources.mismo.org').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+    const hosts = String(process.env.TURNSTILE_HOSTNAMES || 'resources.mismo.org,www.mismo.org').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
     if (j && j.success === true && hosts.indexOf(String(j.hostname || '').toLowerCase()) >= 0) return null;
     if (j && j.success === true) console.warn(`turnstile: token for another site (${j.hostname || 'none'}) on ${proj.key}${subPath}`);
     console.warn(`turnstile: refused on ${proj.key}${subPath} (${(j && j['error-codes'] || []).join(',') || r.status})`);
