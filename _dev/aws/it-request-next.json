@@ -1,0 +1,29 @@
+{
+  "about": "The IT request for the NEXT relay request (MBA Relay Request 16), written while Request 15 is still with MBA IT (Jonna, Dec 6, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here. Add each later change for Request 16 as its own step (CN-381 added the MyMISMO check-ins check, Dec 7, 2026).",
+  "request": 16,
+  "requestedBy": "Jonna Critchley",
+  "requests": "A code update and one check in the relay's logs and settings (MyMISMO's live check-ins list)",
+  "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
+  "neededBy": "Before the Winter Summit",
+  "intro": "Two things. First, a code update to mismo-save-relay. Second, one check: since Request 15, MyMISMO's live list of summit check-ins (GET /mymismo/scan/checkins) answers 502 UNAVAILABLE for a signed-in MISMO admin, while reading a single file works. That route, and the 15-minute copy of check-ins to GitHub that Meeting Trackers and Member 360 read, are the only parts that list a folder in MyMISMO's S3 bucket, so it looks like a missing setting or permission.",
+  "steps": [
+    { "heading": "Replace the code", "replaceCode": true },
+    { "heading": "MyMISMO's check-ins list answers 502 (a check in the logs and settings)", "blocks": [
+      { "p": "On the live relay, GET /mymismo/scan/checkins?summit=nola (and summit=slc) answers 502 with {\"error\": \"UNAVAILABLE\"} for a signed-in MISMO admin, while single-file reads answer 200. The relay answers that way when it can't list the summit's check-ins folder: either S3 refused the listing or GitHub's folder read failed."},
+      { "numbered": [
+        "In CloudWatch Logs for **mismo-save-relay**, find a GET /mymismo/scan/checkins request and the error logged with it (for example AccessDenied from S3, or a GitHub error), and please send us the error text.",
+        "In **Configuration › Environment variables**, confirm `MYMISMO_BUCKET` is set to `mismo-mymismo-live`.",
+        "Confirm the function's execution role allows `s3:ListBucket` on `arn:aws:s3:::mismo-mymismo-live` (the bucket itself, not only `arn:aws:s3:::mismo-mymismo-live/*`), alongside the `s3:GetObject` and `s3:PutObject` it already has on the objects. This was step 2 of the S3 set-up for MyMISMO's live files.",
+        "In **EventBridge › Schedules** (or Rules), confirm the schedule that sends `{\"mymismoMirror\": true}` to mismo-save-relay runs every 15 minutes, is enabled, and that its recent runs show no errors in the function's logs."
+      ] },
+      { "p": "It's done when GET https://api.resources.mismo.org/mymismo/scan/checkins?summit=nola, signed in as a MISMO admin, answers 200 with {items, now} instead of 502. We can run that check ourselves once you tell us what you changed." }
+    ] }
+  ],
+  "enables": "MyMISMO's Attendance Now shows who has checked in at the summit as it happens, and the check-ins reach Meeting Trackers and Member 360 every 15 minutes.",
+  "reaches": "Nothing new. The same S3 bucket (mismo-mymismo-live) and GitHub repositories as Request 15.",
+  "verifyAfter": "Signed in as a MISMO admin, GET https://api.resources.mismo.org/mymismo/scan/checkins?summit=nola should answer 200 with {items, now}, not 502 UNAVAILABLE.",
+  "rollbackAfter": "A ListBucket permission or a corrected setting can stay as it is: it changes nothing for the older code.",
+  "summary": "Code update to mismo-save-relay and a check of why MyMISMO's check-ins list answers 502 (logs, MYMISMO_BUCKET, s3:ListBucket on mismo-mymismo-live, the 15-minute mirror schedule)",
+  "returnAlso": "and the error the logs showed for GET /mymismo/scan/checkins, and what was changed for it",
+  "sentSeparately": []
+}
