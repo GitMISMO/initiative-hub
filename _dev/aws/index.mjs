@@ -3891,7 +3891,7 @@ async function mm14ready(proj) {
   const raw = await mm14raw(); if (!mm14pushOn(raw)) return respond(404, { error: 'NOT_FOUND' });
   const feed = await mmFeed(proj).catch(() => ({ error: true })), now = Date.now();
   const summits = feed.error ? [] : Object.entries(feed.summits).filter(([, s]) => mmOpen(s, now)).map(([id]) => id);
-  return respond(200, { ok: true, publicKey: process.env.MYMISMO_VAPID_PUBLIC, summits, wgRemind: raw.wgRemind === true });
+  return respond(200, { ok: true, publicKey: process.env.MYMISMO_VAPID_PUBLIC, summits, wgRemind: raw.wgRemind === true, sesRemind: raw.sesRemind === true });
 }
 async function mm14subscribe(event, proj, headers, on) {
   const raw = await mm14raw(); if (!mm14pushOn(raw)) return respond(404, { error: 'NOT_FOUND' });
@@ -3905,12 +3905,13 @@ async function mm14subscribe(event, proj, headers, on) {
     const k = b.sub.keys || {}, summit = b.summit == null || b.summit === '' ? '' : mmStr(b.summit, 31);
     const wg = Array.isArray(b.wg) ? [...new Set(b.wg.map(x => String(x)))] : null;   /* request 20: the workgroups this phone follows */
     if (wg && (wg.length > 80 || wg.some(x => !MM20_KEY.test(x)))) return respond(400, { error: 'INVALID' });
-    if ((summit && !MM_SUMMIT.test(summit)) || (!summit && b.news !== true && !wg)) return respond(400, { error: 'INVALID' });   /* request 16: a summit, MISMO news, or both */
+    const ses = mm29ses(b.ses, now); if (ses === false) return respond(400, { error: 'INVALID' });   /* request 29: the sessions this phone starred */
+    if ((summit && !MM_SUMMIT.test(summit)) || (!summit && b.news !== true && !wg && !ses)) return respond(400, { error: 'INVALID' });   /* request 16: a summit, MISMO news, or both */
     if (!/^[A-Za-z0-9_-]{80,100}$/.test(String(k.p256dh || '')) || !/^[A-Za-z0-9_-]{16,32}$/.test(String(k.auth || ''))) return respond(400, { error: 'INVALID' });
     if (mm14unb64u(k.p256dh).length !== 65 || mm14unb64u(k.auth).length !== 16) return respond(400, { error: 'INVALID' });
-    entry = { endpoint, keys: { p256dh: k.p256dh, auth: k.auth }, summit, news: b.news === true, ...(wg ? { wg } : {}), at: now };
+    entry = { endpoint, keys: { p256dh: k.p256dh, auth: k.auth }, summit, news: b.news === true, ...(wg ? { wg } : {}), ...(ses ? { ses } : {}), at: now };
   }
-  const what = !on && (b.what === 'summit' || b.what === 'news' || b.what === 'wg') ? b.what : '';   /* request 16: turn off one list, keep the other (request 20: or reminders) */
+  const what = !on && (b.what === 'summit' || b.what === 'news' || b.what === 'wg' || b.what === 'ses') ? b.what : '';   /* request 16: turn off one list, keep the other (request 20: or reminders) */
   const w = await updateRepoJson(proj.repo, proj.branch || 'main', MM14_SUBS, d => {
     d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
     if (entry) {
@@ -3919,11 +3920,12 @@ async function mm14subscribe(event, proj, headers, on) {
       if (had && !entry.summit) entry.summit = had.summit || '';
       if (had && had.news === true && b.news !== false) entry.news = true;
       if (had && Array.isArray(had.wg) && !entry.wg) entry.wg = had.wg;   /* request 20: a summit or news switch keeps the reminders */
+      if (had && Array.isArray(had.ses) && !entry.ses) entry.ses = had.ses;   /* request 29: and the session reminders */
       d.docs[mm14key(endpoint)] = entry;
     } else if (what && d.docs[mm14key(endpoint)]) {
       const e = d.docs[mm14key(endpoint)];
-      if (what === 'summit') e.summit = ''; else if (what === 'wg') delete e.wg; else e.news = false;
-      if (!e.summit && e.news !== true && !Array.isArray(e.wg)) delete d.docs[mm14key(endpoint)];
+      if (what === 'summit') e.summit = ''; else if (what === 'wg') delete e.wg; else if (what === 'ses') delete e.ses; else e.news = false;
+      if (!e.summit && e.news !== true && !Array.isArray(e.wg) && !Array.isArray(e.ses)) delete d.docs[mm14key(endpoint)];
     } else delete d.docs[mm14key(endpoint)];
     return d;
   }, on ? 'MyMISMO: alerts turned on on a phone' : 'MyMISMO: alerts turned off on a phone').catch(() => ({ error: 'THROWN' }));
@@ -4188,6 +4190,94 @@ async function mm20Remind(nowMs = Date.now()) {
   return { ok: true, due: due.length, meetings: todo.length, sent, failed, removed: gone.length };
 }
 export const __mm20Remind = mm20Remind;
+
+/* --- relay request 29: Session Reminders (Jonna, Dec 8, 2026) ----------------------------------------------------------
+ * "Shouldn't there be a slider for session reminders": a phone that turns on Session Reminders sends the sessions it
+ * starred with POST /push/subscribe { ses: [{ id, at, t, room? }], sub } (at: the start, in milliseconds; t: the title;
+ * up to 60, sent again whenever the person stars or unstars). The same 5-minute run as workgroup reminders
+ * ({"mymismoWgRemind": true}, no new schedule) sends each one once, 10 minutes before it starts, to that phone only.
+ * Switched on with "sesRemind": true on the mymismo project. Turned off with POST /push/unsubscribe { endpoint, what: 'ses' }.
+ * The sent record (push/ses-sent.json) holds only a hash of the phone, the session id and the time. */
+const MM29_LEAD = 10, MM29_SENT = 'push/ses-sent.json', MM29_ID = /^[A-Za-z0-9_.:-]{1,80}$/;
+function mm29ses(v, now) {
+  if (v == null) return null; if (!Array.isArray(v) || v.length > 60) return false;
+  const out = [], seen = new Set();
+  for (const x of v) {
+    if (!x || typeof x !== 'object' || !MM29_ID.test(String(x.id || '')) || seen.has(String(x.id))) return false;
+    const at = Number(x.at), t = mmStr(x.t, 120);
+    if (!Number.isSafeInteger(at) || at < now - 2 * 864e5 || at > now + 400 * 864e5 || !t) return false;
+    seen.add(String(x.id)); out.push({ id: String(x.id), at, t, ...(x.room ? { room: mmStr(x.room, 60) } : {}) });
+  }
+  return out;
+}
+async function mm29Remind(nowMs = Date.now()) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw) || raw.sesRemind !== true) return { ok: true, skipped: 'off' };
+  const proj = await projectConfig(MM_PROJECT).catch(() => null); if (!proj || !proj.repo) return { ok: false, error: 'NO_PROJECT' };
+  if (process.env.MYMISMO_BUCKET) { mm18Repo = proj.repo; MM_OWN_REPOS.add('/repos/' + proj.repo + '/'); }
+  const branch = proj.branch || 'main', subs = await readFile(proj.repo, branch, MM14_SUBS);
+  if (subs.status !== 200 && subs.status !== 404) return { ok: false, error: 'UNAVAILABLE' };
+  const due = [];
+  for (const [k, s] of Object.entries((subs.data && subs.data.docs) || {})) {
+    if (!s || !Array.isArray(s.ses) || !MM14_PUSH_HOSTS.test(s.endpoint)) continue;
+    for (const x of s.ses) { const left = Math.ceil((x.at - nowMs) / 60000); if (left > 0 && left <= MM29_LEAD) due.push({ k, s, x, left }); }
+  }
+  if (!due.length) return { ok: true, due: 0 };
+  const sentFile = await readFile(proj.repo, branch, MM29_SENT), already = (sentFile.data && sentFile.data.sent) || {};
+  const todo = due.filter(d => !already[d.k + ':' + d.x.id + ':' + d.x.at]); if (!todo.length) return { ok: true, due: due.length, sent: 0 };
+  const v = mm14vapid(); let sent = 0, failed = 0; const gone = new Set(), done = {};
+  for (let i = 0; i < todo.length; i += 50) {
+    const res = await Promise.all(todo.slice(i, i + 50).map(d => mm14push(d.s, JSON.stringify({ id: 'S' + createHash('sha256').update(d.x.id).digest('hex').slice(0, 12) + '-' + d.x.at, kind: 'session',
+      title: d.x.t + ' starts in ' + d.left + ' minute' + (d.left === 1 ? '' : 's'), body: (d.x.room ? d.x.room + '. ' : '') + 'Tap to see the session.',
+      url: '/mymismo/?page=agenda&ses=' + encodeURIComponent(d.x.id) }), v, nowMs).then(st => [d, st])));
+    for (const [d, st] of res) { done[d.k + ':' + d.x.id + ':' + d.x.at] = nowMs; if (st >= 200 && st < 300) sent++; else { failed++; if (st === 404 || st === 410) gone.add(d.k); } }
+  }
+  if (gone.size) await updateRepoJson(proj.repo, branch, MM14_SUBS, d => { d.docs = d.docs || {}; gone.forEach(k => delete d.docs[k]); return d; }, 'MyMISMO: removed phones that turned notifications off').catch(() => null);
+  await updateRepoJson(proj.repo, branch, MM29_SENT, d => {
+    d.sent = d.sent && typeof d.sent === 'object' ? d.sent : {}; Object.assign(d.sent, done);
+    for (const [k, at] of Object.entries(d.sent)) if (nowMs - at > 3 * 864e5) delete d.sent[k];
+    return d;
+  }, 'MyMISMO: session reminders sent').catch(() => null);
+  return { ok: true, due: due.length, sent, failed, removed: gone.size };
+}
+export const __mm29Remind = mm29Remind;
+
+/* Relay request 29, part 2: starred-session counts for the MISMO team (Jonna, Dec 8, 2026: "I'd like to see in the stats
+ * on sessions that are starred, who've had the most, who had the least").
+ *   POST /mymismo/stars { summit, device, ids }   (no sign-in) -> { ok }
+ *        device: the same random id the phone uses for the survey; ids: the sessions starred on that phone (up to 200).
+ *        Sending again replaces that phone's list. Nothing about the person is kept: the file holds a hash of the phone.
+ *   GET  /mymismo/staff/stars?summit=<id>   (MISMO staff and facilitators, as Attendance Now) -> { counts, phones, now }
+ * Kept in survey/stars-<summit>.json (the S3 bucket, like the survey answers). Switched on with "survey": true. */
+async function mm29Stars(event, proj, headers) {
+  const raw = (await projects())[MM_PROJECT]; if (!raw || raw.survey !== true) return respond(404, { error: 'NOT_FOUND' });
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const b = pre.body, now = Date.now(), summit = mmStr(b.summit, 31), device = String(b.device || '');
+  if (!MM_SUMMIT.test(summit) || !MM21_DEVICE.test(device) || !Array.isArray(b.ids) || b.ids.length > 200) return respond(400, { error: 'INVALID' });
+  const ids = [...new Set(b.ids.map(x => String(x)))]; if (ids.some(x => !MM29_ID.test(x))) return respond(400, { error: 'INVALID' });
+  if (!mmAllowed('stars', mmIp(event), 6000, now) || !mmAllowed('stars-dev', device, 60, now)) return respond(429, { error: 'TOO_MANY', message: 'Please wait a few minutes.' });
+  const feed = await mmFeed(proj); if (feed.error) return respond(502, { error: 'UNAVAILABLE' });
+  const s = feed.summits[summit]; if (!s) return respond(404, { error: 'NO_SUMMIT' });
+  const last = Date.parse(s.last + 'T00:00:00Z'); if (Number.isFinite(last) && now > last + 15 * 864e5) return respond(409, { error: 'CLOSED' });
+  const key = createHash('sha256').update('mymismo-stars:' + summit + ':' + device).digest('hex').slice(0, 20);
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', 'survey/stars-' + summit + '.json', d => {
+    d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+    if (!ids.length) delete d.docs[key];
+    else { if (!d.docs[key] && Object.keys(d.docs).length >= 10000) throw new Error('full'); d.docs[key] = { ids, at: now }; }
+    return d;
+  }, 'MyMISMO: starred sessions').catch(() => ({ error: 'THROWN' }));
+  if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'That couldn’t be saved just now.' });
+  return respond(200, { ok: true });
+}
+async function mm29StarCounts(event, proj, headers) {
+  const who = await mm17Staff(headers); if (who.error) return who.error;
+  if (!who.role) return respond(403, { error: 'NOT_ALLOWED', message: 'Session stats are for MISMO staff and facilitators.' });
+  const q = event.queryStringParameters || {}, summit = mm17Summit(q.summit); if (!summit) return respond(400, { error: 'INVALID' });
+  const r = await readFile(proj.repo, proj.branch || 'main', 'survey/stars-' + summit + '.json');
+  if (r.status !== 200 && r.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+  const counts = {}, docs = (r.data && r.data.docs) || {};
+  for (const d of Object.values(docs)) for (const id of (d && Array.isArray(d.ids) ? d.ids : [])) counts[id] = (counts[id] || 0) + 1;
+  return respond(200, { counts, phones: Object.keys(docs).length, now: Date.now() });
+}
 
 /* --- relay request 21: the summit survey in MyMISMO (Jonna, Nov 28, 2026) -----------------------------------------
  * Replaces the SurveyMonkey surveys. Two surveys a summit, the questions MISMO has asked since 2026 (MyMISMO shows them):
@@ -6111,7 +6201,11 @@ export async function handler(event, context) {
 async function route(event, context) {
   currentContext = context || null;
   if (event && event.mymismoMirror === true && !event.requestContext) return mm18Mirror(context);   /* relay request 18: the schedule, never a web request */
-  if (event && event.mymismoWgRemind === true && !event.requestContext) return mm20Remind();   /* relay request 20: every 5 minutes, never a web request */
+  if (event && event.mymismoWgRemind === true && !event.requestContext) {   /* relay request 20: every 5 minutes, never a web request */
+    const wg = await mm20Remind().catch(e => ({ ok: false, error: 'THROWN' }));
+    const ses = await mm29Remind().catch(e => ({ ok: false, error: 'THROWN' }));   /* relay request 29: session reminders, same run */
+    return { ...wg, ses };
+  }
   const method = (event.requestContext?.http?.method || 'GET').toUpperCase();
   const rawPath = event.rawPath || '/';
   const headers = Object.fromEntries(Object.entries(event.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
@@ -6242,6 +6336,13 @@ async function route(event, context) {
     if (subPath === '/survey/questions') return method === 'GET' ? mm28Questions(event, mm, headers, false) : respond(405, { error: 'METHOD' });
     if (method === 'GET') return mm28Questions(event, mm, headers, true);
     return method === 'POST' ? mm28Save(event, mm, headers) : respond(405, { error: 'METHOD' });
+  }
+  if (subPath === '/stars' || subPath === '/staff/stars') {   /* relay request 29: starred-session counts */
+    const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
+    if (subPath === '/stars') { if (method !== 'POST') return respond(405, { error: 'METHOD' }); return mm29Stars(event, mm, headers); }
+    if (method !== 'GET') return respond(405, { error: 'METHOD' });
+    if (headers['origin'] && headers['origin'] !== mm.origin) return respond(403, { error: 'ORIGIN' });
+    return mm29StarCounts(event, mm, headers);
   }
   if (subPath === '/survey/answer' || subPath === '/staff/survey') {   /* relay request 21: the summit survey */
     const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
