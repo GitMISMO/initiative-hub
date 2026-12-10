@@ -1510,3 +1510,11 @@ returns the questions. Stored in GitMISMO/mymismo-data `survey-def/<summit>.json
 except for wording after a survey's first answer. From GitMISMO/mymismo `_internal/relay-request-28` (dbef3d6,
 `relay-request-28-mymismo-survey-questions.patch`, applied cleanly after request 27). No new settings, keys or AWS setup.
 `test-mymismo28.mjs` (37 checks) is in the suites and in `run-suites-in-s3.mjs`; its IT wording is in `it-request-next.json`.
+
+**MBA Relay Request 17, code item (CN-447, from MyMISMO, approved by Jonna Dec 9, 2026): Stop Waiting in Head to Head.**
+New `POST /mymismo/trivia/h2h/cancel { game }` (player token, in `mm16Route`): only the starter of a game whose status is `open` or
+`first` can cancel it (status `cancelled`, `ended` set; again is fine); anyone else 404 NO_GAME; a game someone already took
+(`theirs` or later) 409 NOT_WAITING "Someone just took this game." Cancelled games never match `find`, are left out of
+`GET /h2h` games and the tally, and are tidied after 30 days. Spec: GitMISMO/mymismo `_internal/relay-request-30/REQUEST.md`.
+`test-mymismo30.mjs` (17 checks) is in `run-suites-in-s3.mjs`; its IT wording is in a new `it-request-next.json` (Request 17).
+Request 16 is live (LIVE.json), so nothing sent was touched.

@@ -5722,7 +5722,7 @@ async function mm15Route(method, subPath, event, proj, headers) {
   const want = { '/trivia/ready': 'GET', '/trivia/board': 'GET', '/trivia/champ': 'GET', '/trivia/code': 'POST', '/trivia/verify': 'POST', '/trivia/session': 'POST',
     '/trivia/play': 'GET', '/trivia/play/start': 'POST', '/trivia/play/pick': 'POST', '/trivia/play/answer': 'POST', '/trivia/play/end': 'POST', '/trivia/play/wager': 'POST', '/trivia/play/say': 'POST', '/trivia/play/skip': 'POST',
     '/trivia/champ/start': 'POST', '/trivia/champ/pick': 'POST', '/trivia/champ/answer': 'POST', '/trivia/delete': 'POST',
-    '/trivia/h2h': 'GET', '/trivia/h2h/players': 'GET', '/trivia/h2h/challenge': 'POST', '/trivia/h2h/find': 'POST', '/trivia/h2h/play': 'POST', '/trivia/h2h/decline': 'POST', '/trivia/h2h/contact': 'POST' }[subPath];
+    '/trivia/h2h': 'GET', '/trivia/h2h/players': 'GET', '/trivia/h2h/challenge': 'POST', '/trivia/h2h/find': 'POST', '/trivia/h2h/play': 'POST', '/trivia/h2h/decline': 'POST', '/trivia/h2h/cancel': 'POST', '/trivia/h2h/contact': 'POST' }[subPath];
   if (!want) return respond(404, { error: 'NOT_FOUND' });
   if (method !== want) return respond(405, { error: 'METHOD' });
   if (subPath === '/trivia/ready') return mm15Ready(raw);
@@ -5756,7 +5756,7 @@ async function mm15Route(method, subPath, event, proj, headers) {
  *   { a, aName, b, bName, mode: 'pick'|'open', board: { cats, cells }, made, sent, exp, aScore, bScore, status }
  * Each player's board is played with /trivia/play/pick, /answer and /end and { game } (see the ranked Board).
  *   status: 'first' (the starter is playing), 'theirs' (waiting for b), 'open' (waiting for anyone), 'done', 'declined',
- *   'expired'. A score is { total, right, ms, at }.
+ *   'expired', 'cancelled' (the starter pressed Stop Waiting: POST /trivia/h2h/cancel { game }, MBA Relay Request 17, CN-447). A score is { total, right, ms, at }.
  * The app reviewers' account plays only against reviewAccount.contacts (MISMO staff) and is never offered to anyone else. */
 const MM16 = { games: 'trivia/h2h.json', contacts: 'trivia/contacts.json' };
 const MM16_MAX_WAITING = 10, MM16_KEEP = 30 * 86_400_000, MM16_MAX_CONTACTS = 300, MM16_MAX_ASKS = 50;
@@ -5764,7 +5764,7 @@ const MM16_GAME = /^H[0-9a-z]{6,20}$/;
 function mm16Tidy(docs, now) {   /* no deadlines (Jonna, Nov 26, 2026); finished games are dropped after 30 days */
   for (const [k, g] of Object.entries(docs)) {
     if (!g || typeof g !== 'object') { delete docs[k]; continue; }
-    if (['done', 'declined', 'expired'].includes(g.status) && now - (g.ended || g.made) > MM16_KEEP) delete docs[k];
+    if (['done', 'declined', 'expired', 'cancelled'].includes(g.status) && now - (g.ended || g.made) > MM16_KEEP) delete docs[k];
   }
   return docs;
 }
@@ -5811,7 +5811,7 @@ async function mm16Route(subPath, event, proj, headers, who) {
     }
     const r = await readFile(proj.repo, branch, MM16.games); if (r.status !== 200 && r.status !== 404) return mm15Busy();
     const docs = mm16Tidy(JSON.parse(JSON.stringify((r.data && r.data.docs) || {})), now), only = await mm16Contacts(who);
-    const games = Object.entries(docs).filter(([, g]) => g.a === who.id || (g.b === who.id && g.status !== 'first')).sort((x, y) => y[1].made - x[1].made).map(([id, g]) => mm16View(id, g, who.id));
+    const games = Object.entries(docs).filter(([, g]) => g.status !== 'cancelled' && (g.a === who.id || (g.b === who.id && g.status !== 'first'))).sort((x, y) => y[1].made - x[1].made).map(([id, g]) => mm16View(id, g, who.id));
     const tally = { won: 0, lost: 0, tied: 0 }; games.forEach(g => { if (g.result === 'won') tally.won++; if (g.result === 'lost') tally.lost++; if (g.result === 'tie') tally.tied++; });
     const openNow = Object.values(docs).filter(g => g.status === 'open' && g.a !== who.id && (only ? only.has(g.a) : !g.review)).length;
     const [cr, pr2] = await Promise.all([readFile(proj.repo, branch, MM16.contacts), readFile(proj.repo, branch, MM15.players)]);
@@ -5881,6 +5881,18 @@ async function mm16Route(subPath, event, proj, headers, who) {
     }, pick ? 'MyMISMO Trivia Head to Head challenge' : 'MyMISMO Trivia Head to Head find an opponent').catch(() => (stop ? { stop: true } : null));
     if (stop) return stop;
     if (!w || w.error) return mm15Busy();
+  } else if (subPath === '/trivia/h2h/cancel') {   /* Stop Waiting: the starter ends their own game nobody has taken (CN-447) */
+    if (!MM16_GAME.test(gameId)) return respond(400, { error: 'INVALID' });
+    const w = await updateRepoJson(proj.repo, branch, MM16.games, d => {
+      const docs = mm16Tidy(mm15Docs(d), now), g = docs[gameId];
+      if (!g || g.a !== who.id) no(404, 'NO_GAME', 'That game isn’t there any more.');
+      if (g.status === 'cancelled') return d;   /* already stopped: nothing more to do */
+      if (g.status !== 'open' && g.status !== 'first') no(409, 'NOT_WAITING', 'Someone just took this game.');
+      g.status = 'cancelled'; g.ended = now; return d;
+    }, 'MyMISMO Trivia Head to Head stopped waiting').catch(() => (stop ? { stop: true } : null));
+    if (stop) return stop;
+    if (!w || w.error) return mm15Busy();
+    return respond(200, { ok: true });
   } else {
     if (!MM16_GAME.test(gameId)) return respond(400, { error: 'INVALID' });
     const w = await updateRepoJson(proj.repo, branch, MM16.games, d => {
