@@ -1,22 +1,22 @@
 {
-  "about": "The IT request for the NEXT relay request (MBA Relay Request 17), written while Request 16 is live (Dec 9, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here. Add each later change for Request 17 as its own step (CN-447 added MyMISMO's relay request 30, Stop Waiting in Head to Head, Dec 9, 2026).",
+  "about": "The IT request for the NEXT relay request (MBA Relay Request 17), written while Request 16 is live (Dec 9, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here. Add each later change for Request 17 as its own step (CN-447 added MyMISMO's relay request 30, Stop Waiting in Head to Head, Dec 9, 2026; CN-467 added MyMISMO's relay request 31, remove check-ins and Send to Meeting Tracker, Dec 11, 2026).",
   "request": 17,
   "requestedBy": "Jonna Critchley",
-  "requests": "A code update (MyMISMO: Head to Head's new Stop Waiting button, POST /mymismo/trivia/h2h/cancel). No new settings.",
+  "requests": "A code update (MyMISMO: Head to Head's new Stop Waiting button, POST /mymismo/trivia/h2h/cancel; and Attendance Now's Remove and Send to Meeting Tracker, POST /mymismo/scan/checkins/remove, POST /mymismo/scan/checkins/send and GET /mymismo/scan/checkins/sent). No new settings.",
   "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
   "neededBy": "Before the Winter Summit",
-  "intro": "One thing: a code update to mismo-save-relay. In MyMISMO's Trivia Head to Head, a player who started a game that nobody has joined yet can press Stop Waiting to cancel it. The game is not counted as a win, loss or tie, and nobody is matched to it afterward. This adds one route, POST /mymismo/trivia/h2h/cancel. There are no new settings, keys or AWS setup.",
+  "intro": "One thing: a code update to mismo-save-relay. In MyMISMO's Trivia Head to Head, a player who started a game that nobody has joined yet can press Stop Waiting to cancel it. The game is not counted as a win, loss or tie, and nobody is matched to it afterward. This adds one route, POST /mymismo/trivia/h2h/cancel. Also in MyMISMO's Attendance Now, facilitators and MISMO staff can open a session's check-ins, remove bad or duplicate scans, and send the cleaned list to Meeting Trackers. This adds three routes (POST /mymismo/scan/checkins/remove, POST /mymismo/scan/checkins/send, GET /mymismo/scan/checkins/sent), and the existing 15-minute copy to GitHub also copies scan/<summit>/sent/*.json. There are no new settings, keys or AWS setup.",
   "steps": [
     {
       "heading": "Replace the code",
       "replaceCode": true
     }
   ],
-  "enables": "A MyMISMO player can stop a Head to Head game that is still waiting for an opponent. Until this is deployed, the app answers that stopping a game isn't switched on yet.",
+  "enables": "A MyMISMO player can stop a Head to Head game that is still waiting for an opponent. Until this is deployed, the app answers that stopping a game isn't switched on yet. Facilitators and staff can also remove scans and send a session's attendance to Meeting Trackers; until then those actions wait on the phone.",
   "reaches": "Nothing new. The same GitHub data repository (mymismo-data) as before.",
-  "verifyAfter": "POST https://api.resources.mismo.org/mymismo/trivia/h2h/cancel with no sign-in should answer 401 (not 404 NOT_FOUND).",
+  "verifyAfter": "POST https://api.resources.mismo.org/mymismo/trivia/h2h/cancel with no sign-in should answer 401 (not 404 NOT_FOUND). POST https://api.resources.mismo.org/mymismo/scan/checkins/remove and /scan/checkins/send with no sign-in should answer 401, and GET /mymismo/scan/checkins/sent?summit=nola should answer 401 (not 404 NOT_FOUND).",
   "rollbackAfter": "Nothing to undo outside the code: games already cancelled stay cancelled and are ignored by the older code's matching only if it checks the status, so roll back only if needed.",
-  "summary": "Code update to mismo-save-relay (MyMISMO Head to Head Stop Waiting: POST /mymismo/trivia/h2h/cancel; no new settings)",
+  "summary": "Code update to mismo-save-relay (MyMISMO Head to Head Stop Waiting: POST /mymismo/trivia/h2h/cancel; no new settings); MyMISMO Attendance Now Remove and Send to Meeting Tracker (POST /mymismo/scan/checkins/remove and /send, GET /mymismo/scan/checkins/sent)",
   "returnAlso": "",
   "sentSeparately": []
 }

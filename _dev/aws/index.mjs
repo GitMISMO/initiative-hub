@@ -626,7 +626,7 @@ async function mm18ListDir(repo, branch, dir) {
  * function's timeout, and records each copy as it goes, so a run that is cut short never repeats work. Was: every
  * changed scan/ file in one go, which with 100+ scanners took about 2 minutes and 125 saves a run. */
 const MM24_MIRROR_MAX = 50, MM24_MIRROR_MS = 14_000;
-const mm24Mirrored = name => /^[^/]+\/(checkins\/[a-f0-9]{20}\.json|touchpoints\.json)$/.test(name);
+const mm24Mirrored = name => /^[^/]+\/(checkins\/[a-f0-9]{20}\.json|touchpoints\.json|sent\/[a-z0-9_-]{1,80}\.json)$/.test(name);
 async function mm18Mirror(context) {
   if (!process.env.MYMISMO_BUCKET) return { ok: true, skipped: 'no bucket' };
   const proj = await projectConfig(MM_PROJECT).catch(() => null); if (!proj || !proj.repo) return { ok: false, error: 'NO_PROJECT' };
@@ -4529,6 +4529,10 @@ async function mm28Save(event, proj, headers) {
  *        everyone's, for Attendance Now; Meeting Trackers reads the files in scan/<summit>/checkins/ in place of TrackPod's
  *        exports. Each scanner (or helper) has its own file there, so thirty scanners at thirty doors never write over
  *        each other (load test, Nov 27, 2026: with one shared file, 11 of 15 simultaneous scanners had to retry).
+ *   POST /mymismo/scan/checkins/send { summit, ses, date, ids } -> { ok, sent }   a session's reviewed check-ins, from its own day
+ *        on, to scan/<summit>/sent/<session>.json for Meeting Trackers;  GET /mymismo/scan/checkins/sent?summit= -> { items }
+ *   POST /mymismo/scan/checkins/remove { summit, ids: [..100] } -> { ok, removed }   staff: anyone's; others: their own;
+ *        taken out of the scanner's file and kept in scan/<summit>/removed-checkins.json (Jonna, Dec 11, 2026)
  *   POST /mymismo/scan/notes    { summit, items: [..100] }   -> { ok, saved }
  *        item { id, kind: 'met' | 'touch' (staff only), reg, name, title, company, rate, note, email, at, deleted }
  *   GET  /mymismo/scan/notes?summit=<id>                     -> { items } (only your own)
@@ -4762,7 +4766,7 @@ function mm17Helper(headers) {
   return { role: 'helper', email: 'helper:' + mmStr(t.n, 60) + ' via ' + mmStr(t.by, 254), name: mmStr(t.n, 60), summit: t.s, ses: t.ses };
 }
 async function mm17Scan(method, subPath, event, proj, headers) {
-  const want = { '/scan/me': 'GET', '/scan/lookup': 'POST', '/scan/helper': 'POST', '/scan/checkins': method === 'GET' ? 'GET' : 'POST', '/scan/notes': method === 'GET' ? 'GET' : 'POST',
+  const want = { '/scan/me': 'GET', '/scan/lookup': 'POST', '/scan/helper': 'POST', '/scan/checkins': method === 'GET' ? 'GET' : 'POST', '/scan/checkins/remove': 'POST', '/scan/checkins/send': 'POST', '/scan/checkins/sent': 'GET', '/scan/notes': method === 'GET' ? 'GET' : 'POST',
     '/scan/touchpoints': 'GET', '/scan/touchpic': method === 'GET' ? 'GET' : 'POST' }[subPath];
   if (!want) return respond(404, { error: 'NOT_FOUND' });
   if (method !== want) return respond(405, { error: 'METHOD' });
@@ -4779,6 +4783,15 @@ async function mm17Scan(method, subPath, event, proj, headers) {
   if (method === 'GET') {
     if (!mmAllowed('scanread', who.email, MM17_LIMITS.read, now)) return respond(429, { error: 'TOO_MANY' });
     const summit = mm17Summit(q.summit); if (!summit) return respond(400, { error: 'INVALID' });
+    if (subPath === '/scan/checkins/sent') {   /* which sessions have been sent to Meeting Trackers, by whom and when */
+      const ls = await mm18ListDir(proj.repo, branch, `scan/${summit}/sent`); if (!ls) return respond(200, { items: [] });
+      const items = [];
+      for (const f of ls.filter(f => f && /^[a-z0-9_-]{1,80}\.json$/.test(f.name || ''))) {
+        const r = await readFile(proj.repo, branch, `scan/${summit}/sent/${f.name}`); if (r.status !== 200 || !r.data) continue;
+        items.push({ ses: r.data.ses, date: r.data.date, at: r.data.at, byName: r.data.byName || '', n: (r.data.people || []).length, ids: (r.data.people || []).map(p => p.id) });
+      }
+      return respond(200, { items });
+    }
     if (subPath === '/scan/checkins') {
       const ls = await mm18ListDir(proj.repo, branch, `scan/${summit}/checkins`);
       if (!ls) return respond(502, { error: 'UNAVAILABLE' });
@@ -4837,6 +4850,67 @@ async function mm17Scan(method, subPath, event, proj, headers) {
     }, 'MyMISMO check-ins').catch(() => null);
     if (!w || w.error) return respond(502, { error: 'NOT_SAVED', message: 'Kept on this phone; it’ll send when it can.' });
     return respond(200, { ok: true, saved, have });
+  }
+  /* Jonna, Dec 11, 2026 ("how do i delete scans we need the ability"): take check-ins out. MISMO staff (platform
+   * administrators) can remove anyone's; everyone else only their own. Each is taken out of its scanner's file (so Meeting
+   * Trackers and Member 360 never see it) and kept in scan/<summit>/removed-checkins.json with who removed it and when. */
+  /* Jonna, Dec 11, 2026: facilitators review a session's check-ins in MyMISMO, take out bad or duplicate scans, then send the
+   * list to Meeting Trackers themselves. Only check-ins scanned from the session's own day on are sent, so scans made
+   * before the summit (tests) never reach Meeting Trackers. Kept in scan/<summit>/sent/<session>.json, copied to GitHub
+   * with the rest of scan/; sending again replaces the list, and each send is kept in its history. */
+  if (subPath === '/scan/checkins/send') {
+    if (!mmAllowed('checkins', who.email, MM17_LIMITS.checkins, now)) return respond(429, { error: 'TOO_MANY' });
+    const ses = mmStr(b.ses, 60), date = mmStr(b.date, 10), ids = new Set((Array.isArray(b.ids) ? b.ids : []).map(x => mmStr(x, 40)).filter(x => MM17_ID.test(x)).slice(0, 1000));
+    if (!MM17_SES.test(ses) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return respond(400, { error: 'INVALID', problems: ['Which session, and on what day?'] });
+    const from = Date.parse(date + 'T00:00:00Z') - 12 * 3600_000;   /* the session's day, in any US time zone */
+    const branch2 = proj.branch || 'main', dir = `scan/${summit}/checkins`, ls = await mm18ListDir(proj.repo, branch2, dir); if (!ls) return respond(502, { error: 'UNAVAILABLE' });
+    const feed = await mmFeed(proj), seen = {}, people = [];
+    for (const f of ls.filter(f => f && /^[a-f0-9]{20}\.json$/.test(f.name || ''))) {
+      const r = await readFile(proj.repo, branch2, `${dir}/${f.name}`); if (r.status !== 200) return respond(502, { error: 'UNAVAILABLE' });
+      for (const [id, c] of Object.entries((r.data && r.data.docs) || {})) {
+        if (!ids.has(id) || !c || c.ses !== ses || !(c.at >= from)) continue;
+        const p = c.reg && !feed.error ? mm17Person(feed, summit, c.reg) : null, key = c.reg || 'n:' + String(c.name || '').toLowerCase() + '|' + String(c.company || '').toLowerCase();
+        if (seen[key]) continue; seen[key] = 1;   /* one entry per person */
+        people.push({ id, reg: c.reg || '', name: (p && p.name) || c.name || '', title: (p && p.title) || c.title || '', company: (p && p.company) || c.company || '', manual: c.manual === true, at: c.at });
+      }
+    }
+    const safe = ses.toLowerCase().replace(/[^a-z0-9_-]+/g, '_').slice(0, 80);
+    const w = await updateRepoJson(proj.repo, branch2, `scan/${summit}/sent/${safe}.json`, d => {
+      const history = Array.isArray(d.history) ? d.history.slice(-49) : [];
+      history.push({ at: now, by: who.email, n: people.length });
+      return { ses, date, summit, at: now, by: who.email, byName: who.name || '', people, history };
+    }, 'MyMISMO attendance sent to Meeting Trackers').catch(() => null);
+    if (!w || w.error) return respond(502, { error: 'NOT_SAVED' });
+    return respond(200, { ok: true, sent: people.length });
+  }
+  if (subPath === '/scan/checkins/remove') {
+    if (!mmAllowed('checkins', who.email, MM17_LIMITS.checkins, now)) return respond(429, { error: 'TOO_MANY' });
+    const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(x => mmStr(x, 40)).filter(x => MM17_ID.test(x)))].slice(0, 100);
+    if (!ids.length) return respond(400, { error: 'INVALID', problems: ['Which check-ins?'] });
+    const branch2 = proj.branch || 'main', dir = `scan/${summit}/checkins`;
+    let names = [mm17Hash(who.email) + '.json'];
+    if (who.role === 'staff') {
+      const ls = await mm18ListDir(proj.repo, branch2, dir); if (!ls) return respond(502, { error: 'UNAVAILABLE' });
+      names = ls.map(f => f && f.name).filter(n => /^[a-f0-9]{20}\.json$/.test(n || ''));
+    }
+    const gone = [];
+    for (const name of names) {
+      const r = await readFile(proj.repo, branch2, `${dir}/${name}`); if (r.status === 404) continue; if (r.status !== 200) return respond(502, { error: 'UNAVAILABLE' });
+      const had = (r.data && r.data.docs) || {}; if (!ids.some(id => had[id])) continue;
+      const w = await updateRepoJson(proj.repo, branch2, `${dir}/${name}`, d => {
+        d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+        for (const id of ids) if (d.docs[id]) { gone.push({ id, ...d.docs[id], removed: now, removedBy: who.email }); delete d.docs[id]; }
+        return d;
+      }, 'MyMISMO check-ins removed').catch(() => null);
+      if (!w || w.error) return respond(502, { error: 'NOT_SAVED' });
+      MM17_CI.delete(proj.repo + ':' + summit + ':' + name);
+    }
+    if (gone.length) await updateRepoJson(proj.repo, branch2, `scan/${summit}/removed-checkins.json`, d => {
+      d.docs = d.docs && typeof d.docs === 'object' && !Array.isArray(d.docs) ? d.docs : {};
+      for (const { id, ...rest } of gone) d.docs[id] = rest;
+      return d;
+    }, 'MyMISMO removed check-ins kept').catch(() => null);
+    return respond(200, { ok: true, removed: gone.length });
   }
   /* /scan/notes: Who I Met and Log a Touchpoint */
   if (!mmAllowed('notes', who.email, MM17_LIMITS.notes, now)) return respond(429, { error: 'TOO_MANY' });

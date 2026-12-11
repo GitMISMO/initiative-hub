@@ -1518,3 +1518,5 @@ New `POST /mymismo/trivia/h2h/cancel { game }` (player token, in `mm16Route`): o
 `GET /h2h` games and the tally, and are tidied after 30 days. Spec: GitMISMO/mymismo `_internal/relay-request-30/REQUEST.md`.
 `test-mymismo30.mjs` (17 checks) is in `run-suites-in-s3.mjs`; its IT wording is in a new `it-request-next.json` (Request 17).
 Request 16 is live (LIVE.json), so nothing sent was touched.
+
+`test-mymismo31.mjs` (MyMISMO relay request 31, CN-467, MBA Relay Request 17): POST /mymismo/scan/checkins/remove and /send, GET /mymismo/scan/checkins/sent, and the 15-minute copy of scan/<summit>/sent/*.json. In `run-suites-in-s3.mjs`; its IT wording is in `it-request-next.json`.
