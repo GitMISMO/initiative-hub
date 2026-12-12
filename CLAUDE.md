@@ -1520,3 +1520,12 @@ New `POST /mymismo/trivia/h2h/cancel { game }` (player token, in `mm16Route`): o
 Request 16 is live (LIVE.json), so nothing sent was touched.
 
 `test-mymismo31.mjs` (MyMISMO relay request 31, CN-467, MBA Relay Request 17): POST /mymismo/scan/checkins/remove and /send, GET /mymismo/scan/checkins/sent, and the 15-minute copy of scan/<summit>/sent/*.json. In `run-suites-in-s3.mjs`; its IT wording is in `it-request-next.json`.
+
+**MBA Relay Request 17, code item (CN-469, from CN-460, approved by Jonna Dec 11, 2026): MyMISMO's relay request 32, summit
+survey alerts at their approved time.** In the existing 5-minute run (`{"mymismoWgRemind": true}`, no new schedule), `mm32SurveyPush`
+reads MISMO Media's GitMISMO/marketing-hq-data `data/feed-survey-mail.json` and sends each survey alert with `approved: true`, once, at or
+after its `sendAt` and no more than 2 hours late, to the phones that turned on that summit's alerts; it adds it to `push/alerts.json`
+(by "scheduled (MISMO Media survey)") and records it in `push/survey-sent.json`, so it is never sent twice even if reworded. On
+whenever push is on; `"surveyPush": false` on the mymismo project turns it off; `"surveyFeed": {repo, path}` moves the feed. No new
+settings, keys or AWS setup. `test-mymismo32.mjs` (19 checks) is in the suites and `run-suites-in-s3.mjs`; its IT wording is in
+`it-request-next.json`.

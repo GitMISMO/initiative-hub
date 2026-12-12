@@ -4241,6 +4241,65 @@ async function mm29Remind(nowMs = Date.now()) {
 }
 export const __mm29Remind = mm29Remind;
 
+/* --- relay request 32: Summit survey alerts at their approved time (Jonna, Dec 11, 2026; CN-460) ------------------------
+ * MISMO Media's MyMISMO › Summit Survey › Emails and Alerts publishes each summit's two survey messages in
+ * GitMISMO/marketing-hq-data data/feed-survey-mail.json ({updated, summits:{<id>:{sessions|experience:{sendAt, approved,
+ * alert:{title, body, page}, sig}}}}). Jonna approves each one ahead of time, so it goes out on time with nobody pressing
+ * Send to Phones. The same 5-minute run as the reminders ({"mymismoWgRemind": true}, no new schedule) sends each APPROVED
+ * alert once, at or after its sendAt and no more than 2 hours late, to the phones that turned on that summit's alerts, and
+ * adds it to the summit's alert list like Send to Phones does. Never sent again once sent (push/survey-sent.json), even if
+ * the wording changes. On whenever push is on; "surveyPush": false on the mymismo project turns it off. The feed's place
+ * can be changed with "surveyFeed": {repo, path}. */
+const MM32_SENT = 'push/survey-sent.json', MM32_LATE = 2 * 3600e3, MM32_PAGES = { sessions: 'survey-sessions', experience: 'survey-experience' };
+export function mm32due(feed, sentMap, nowMs) {
+  const out = [], f = feed && typeof feed.doc === 'object' && feed.doc ? feed.doc : feed;
+  for (const [sid, sm] of Object.entries((f && f.summits) || {})) {
+    if (!MM_SUMMIT.test(sid) || !sm || typeof sm !== 'object') continue;
+    for (const k of ['sessions', 'experience']) {
+      const m = sm[k], a = m && m.alert;
+      if (!m || m.approved !== true || !a || sentMap[sid + ':' + k]) continue;
+      const at = Date.parse(m.sendAt || ''), title = mmStr(a.title, 80), body = mmStr(a.body, 300);
+      if (isNaN(at) || nowMs < at || nowMs > at + MM32_LATE || !title || !body) continue;
+      out.push({ sid, k, title, body, page: MM32_PAGES[k], sig: mmStr(m.sig, 80) });
+    }
+  }
+  return out;
+}
+async function mm32SurveyPush(nowMs = Date.now()) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw) || raw.surveyPush === false) return { ok: true, skipped: 'off' };
+  const proj = await projectConfig(MM_PROJECT).catch(() => null); if (!proj || !proj.repo) return { ok: false, error: 'NO_PROJECT' };
+  if (process.env.MYMISMO_BUCKET) { mm18Repo = proj.repo; MM_OWN_REPOS.add('/repos/' + proj.repo + '/'); }
+  const sf = raw.surveyFeed && typeof raw.surveyFeed === 'object' ? raw.surveyFeed : {};
+  const fRepo = /^GitMISMO\/[A-Za-z0-9._-]+$|^Org\/[A-Za-z0-9._-]+$/.test(String(sf.repo || '')) ? sf.repo : 'GitMISMO/marketing-hq-data';
+  const fPath = /^data\/[A-Za-z0-9._-]+\.json$/.test(String(sf.path || '')) ? sf.path : 'data/feed-survey-mail.json';
+  const fr = await readFile(fRepo, 'main', fPath); if (fr.status === 404) return { ok: true, due: 0 }; if (fr.status !== 200) return { ok: false, error: 'NO_FEED' };
+  const branch = proj.branch || 'main', sentFile = await readFile(proj.repo, branch, MM32_SENT);
+  const due = mm32due(fr.data, (sentFile.data && sentFile.data.sent) || {}, nowMs); if (!due.length) return { ok: true, due: 0 };
+  const subs = await readFile(proj.repo, branch, MM14_SUBS); if (subs.status !== 200 && subs.status !== 404) return { ok: false, error: 'UNAVAILABLE' };
+  const all = Object.entries((subs.data && subs.data.docs) || {}).filter(([, s]) => s && MM14_PUSH_HOSTS.test(s.endpoint));
+  const v = mm14vapid(); let sent = 0, failed = 0; const gone = new Set(), done = {}, alerts = [];
+  for (const m of due) {
+    const list = all.filter(([, s]) => s.summit === m.sid), id = 'V' + nowMs.toString(36) + m.k.slice(0, 1);
+    const payload = JSON.stringify({ id, kind: 'summit', title: m.title, body: m.body, url: '/mymismo/?page=' + m.page + '&alert=' + id });
+    let s1 = 0, f1 = 0;
+    for (let i = 0; i < list.length; i += 50) {
+      const res = await Promise.all(list.slice(i, i + 50).map(([k, s]) => mm14push(s, payload, v, nowMs).then(st => [k, st])));
+      for (const [k, st] of res) { if (st >= 200 && st < 300) s1++; else { f1++; if (st === 404 || st === 410) gone.add(k); } }
+    }
+    sent += s1; failed += f1;
+    done[m.sid + ':' + m.k] = { at: nowMs, sig: m.sig, sent: s1, failed: f1 };
+    alerts.push({ id, summit: m.sid, title: m.title, body: m.body, session: '', at: nowMs, by: 'scheduled (MISMO Media survey)', sent: s1, failed: f1 });
+  }
+  /* the sent record first, so a failure below can't send twice */
+  const w = await updateRepoJson(proj.repo, branch, MM32_SENT, d => { d.sent = d.sent && typeof d.sent === 'object' ? d.sent : {}; Object.assign(d.sent, done); return d; }, 'MyMISMO: survey alerts sent at their time').catch(() => null);
+  if (gone.size) await updateRepoJson(proj.repo, branch, MM14_SUBS, d => { d.docs = d.docs || {}; gone.forEach(k => delete d.docs[k]); return d; }, 'MyMISMO: removed phones that turned alerts off').catch(() => null);
+  await updateRepoJson(proj.repo, branch, MM14_ALERTS, d => {
+    d.alerts = Array.isArray(d.alerts) ? d.alerts : []; d.alerts.push(...alerts); if (d.alerts.length > 1000) d.alerts = d.alerts.slice(-1000); return d;
+  }, 'MyMISMO alert sent (survey, at its time)').catch(() => null);
+  return { ok: !!w, alerts: due.length, sent, failed, removed: gone.size };
+}
+export const __mm32SurveyPush = mm32SurveyPush;
+
 /* Relay request 29, part 2: starred-session counts for the MISMO team (Jonna, Dec 8, 2026: "I'd like to see in the stats
  * on sessions that are starred, who've had the most, who had the least").
  *   POST /mymismo/stars { summit, device, ids }   (no sign-in) -> { ok }
@@ -6290,7 +6349,8 @@ async function route(event, context) {
   if (event && event.mymismoWgRemind === true && !event.requestContext) {   /* relay request 20: every 5 minutes, never a web request */
     const wg = await mm20Remind().catch(e => ({ ok: false, error: 'THROWN' }));
     const ses = await mm29Remind().catch(e => ({ ok: false, error: 'THROWN' }));   /* relay request 29: session reminders, same run */
-    return { ...wg, ses };
+    const survey = await mm32SurveyPush().catch(e => ({ ok: false, error: 'THROWN' }));   /* relay request 32: survey alerts at their approved time, same run */
+    return { ...wg, ses, survey };
   }
   const method = (event.requestContext?.http?.method || 'GET').toUpperCase();
   const rawPath = event.rawPath || '/';
