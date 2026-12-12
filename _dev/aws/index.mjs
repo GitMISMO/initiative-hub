@@ -4300,6 +4300,68 @@ async function mm32SurveyPush(nowMs = Date.now()) {
 }
 export const __mm32SurveyPush = mm32SurveyPush;
 
+/* --- relay request 33: what MISMO Media can read back about survey alerts (Jonna, Dec 12, 2026; CN-471) ---------------
+ *   GET /mymismo/push/survey-sent -> { summits: { <summit>: { sessions|experience: { at, count, failed } } } }
+ * Read only, for the people on the mymismo entry's alertSenders (the same people who may send alerts), with their own
+ * MISMO Resources sign-in, from MISMO's own site. Answers NOT_FOUND while push is off. */
+async function mm33surveySent(event, proj, headers) {
+  const raw = await mm14raw(); if (!mm14pushOn(raw)) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  const auth = headers['authorization'] || headers['Authorization'] || '';
+  const t = auth.startsWith('Bearer ') && process.env.AUTH_SECRET ? verifyToken(auth.slice(7).trim(), process.env.AUTH_SECRET) : { error: 'NO' };
+  const senders = (Array.isArray(raw.alertSenders) ? raw.alertSenders : []).map(x => String(x).toLowerCase());
+  if (t.error || !t.sub || !senders.includes(String(t.sub).toLowerCase())) return respond(403, { error: 'NOT_ALLOWED' });
+  const dir = await loadAccess();
+  if (dir.error || !personByEmail(dir.people, t.sub) || tokenIsStale(t, personByEmail(dir.people, t.sub))) return respond(401, { error: 'SIGN_IN' });
+  const f = await readFile(proj.repo, proj.branch || 'main', MM32_SENT);
+  if (f.status !== 200 && f.status !== 404) return respond(502, { error: 'UNAVAILABLE' });
+  const out = {};
+  for (const [k, v] of Object.entries((f.data && f.data.sent) || {})) {
+    const [sid, kind] = k.split(':'); if (!MM_SUMMIT.test(sid) || !MM32_PAGES[kind] || !v) continue;
+    (out[sid] ||= {})[kind] = { at: new Date(+v.at || 0).toISOString(), count: +v.sent || 0, failed: +v.failed || 0 };
+  }
+  return respond(200, { summits: out });
+}
+
+/* --- relay request 34: MyMISMO page errors reach its health report (Jonna, Dec 12, 2026; CN-488) -------------------------
+ *   POST /mymismo/errors { page, msg, src, line, col, ver } -> { ok }
+ * No sign-in (attendees' phones), from MISMO's own site only, at most 30 an hour per address. Kept in GitMISMO/mymismo-data
+ * health/errors.json { errors: [{ sig, page, msg, src, line, col, ver, first, last, count }] }: one row per kind of error,
+ * counted, kept 14 days and at most 300 rows. A kind already written in the last hour is only counted in memory, so a
+ * broken page on 200 phones is a handful of saves, not 200. Nothing that names a person is kept: email addresses and long
+ * numbers in the message are blanked, and no address, device or account is stored. "pageErrors": false on the mymismo
+ * project turns it off. */
+const MM34_FILE = 'health/errors.json', MM34_DAYS = 14, MM34_MAX = 300, mm34recent = new Map();
+export function mm34clean(b) {
+  const tidy = (v, n) => mmStr(String(v == null ? '' : v).replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, '[email]').replace(/\d{6,}/g, '[number]'), n);
+  const page = tidy(b.page, 60), msg = tidy(b.msg, 200), src = tidy(String(b.src || '').replace(/[?#].*$/, ''), 120), ver = mmStr(String(b.ver == null ? '' : b.ver).replace(/[^A-Za-z0-9._-]/g, ''), 40);
+  const line = Math.max(0, Math.min(1e7, parseInt(b.line, 10) || 0)), col = Math.max(0, Math.min(1e6, parseInt(b.col, 10) || 0));
+  if (!msg) return null;
+  const sig = createHash('sha256').update([page, msg, src, line].join('|')).digest('hex').slice(0, 16);
+  return { sig, page, msg, src, line, col, ver };
+}
+async function mm34error(event, proj, headers) {
+  const raw = await mm14raw(); if (!raw || raw.pageErrors === false) return respond(404, { error: 'NOT_FOUND' });
+  const pre = mmPre(event, proj, headers); if (pre.error) return pre.error;
+  const now = Date.now();
+  if (!mmAllowed('err', mmIp(event), 30, now)) return respond(429, { error: 'TOO_MANY' });
+  const e = mm34clean(pre.body); if (!e) return respond(400, { error: 'INVALID' });
+  const seen = mm34recent.get(e.sig);
+  if (seen && now - seen < 3_600_000) return respond(200, { ok: true });
+  mm34recent.set(e.sig, now); if (mm34recent.size > 2000) mm34recent.clear();
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', MM34_FILE, d => {
+    const keep = now - MM34_DAYS * 864e5;
+    d.errors = (Array.isArray(d.errors) ? d.errors : []).filter(x => x && Date.parse(x.last) > keep);
+    const row = d.errors.find(x => x.sig === e.sig), iso = new Date(now).toISOString();
+    if (row) { row.last = iso; row.count = (+row.count || 0) + 1; row.ver = e.ver || row.ver; }
+    else d.errors.push({ ...e, first: iso, last: iso, count: 1 });
+    d.errors.sort((a, b) => String(b.last).localeCompare(String(a.last))); d.errors = d.errors.slice(0, MM34_MAX); d.updated = iso;
+    return d;
+  }, 'MyMISMO: a page error').catch(() => null);
+  if (!w) mm34recent.delete(e.sig);
+  return respond(w ? 200 : 502, w ? { ok: true } : { error: 'UNAVAILABLE' });
+}
+
 /* Relay request 29, part 2: starred-session counts for the MISMO team (Jonna, Dec 8, 2026: "I'd like to see in the stats
  * on sessions that are starred, who've had the most, who had the least").
  *   POST /mymismo/stars { summit, device, ids }   (no sign-in) -> { ok }
@@ -6500,10 +6562,16 @@ async function route(event, context) {
     if (method !== 'GET' && method !== 'POST') return respond(405, { error: 'METHOD' });
     return mm15Staff(method, event, mm, headers);
   }
+  if (proj && proj.key === MM_PROJECT && subPath === '/errors') {   /* relay request 34: MyMISMO page errors */
+    const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
+    if (method !== 'POST') return respond(405, { error: 'METHOD' });
+    return mm34error(event, mm, headers);
+  }
   if (subPath.startsWith('/push/') || subPath === '/slides/have') {   /* relay request 14: MyMISMO alerts and slide counts */
     const mm = await mmConfig(proj).catch(() => null);
     if (!mm) return respond(404, { error: 'NOT_FOUND' });
     proj = mm;
+    if (subPath === '/push/survey-sent') { if (method !== 'GET') return respond(405, { error: 'METHOD' }); return mm33surveySent(event, proj, headers); }   /* relay request 33 */
     if (subPath === '/push/news') {   /* relay request 16: MISMO Matters and Mic'd Up notifications */
       if (method === 'GET') return mm16newsList(event, proj, headers);
       if (method === 'POST') return mm16news(event, proj, headers);

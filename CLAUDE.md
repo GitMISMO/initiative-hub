@@ -1529,3 +1529,11 @@ after its `sendAt` and no more than 2 hours late, to the phones that turned on t
 whenever push is on; `"surveyPush": false` on the mymismo project turns it off; `"surveyFeed": {repo, path}` moves the feed. No new
 settings, keys or AWS setup. `test-mymismo32.mjs` (19 checks) is in the suites and `run-suites-in-s3.mjs`; its IT wording is in
 `it-request-next.json`.
+
+**MBA Relay Request 17, code items (CN-471, CN-488, approved by Jonna Dec 12, 2026): MyMISMO's relay requests 33 and 34.**
+33: `GET /mymismo/push/survey-sent` (`mm33surveySent`): read only, alertSenders with their own MISMO Resources sign-in, from
+proj.origin; answers `{summits:{<id>:{sessions|experience:{at, count, failed}}}}` from push/survey-sent.json; NOT_FOUND while push is off.
+34: `POST /mymismo/errors` (`mm34error`): no sign-in, proj.origin only, 30 an hour per address; writes mymismo-data
+`health/errors.json` `{updated, errors:[{sig, page, msg, src, line, col, ver, first, last, count}]}`, one row per kind, 14 days,
+300 rows, a kind seen in the last hour only counted in memory; emails and 6+ digit numbers blanked, query strings dropped, no
+address or device kept; `"pageErrors": false` turns it off. `test-mymismo33.mjs` (17 checks), in run-suites-in-s3.mjs.
