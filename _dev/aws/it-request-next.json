@@ -1,5 +1,5 @@
 {
-  "about": "The IT request for the NEXT relay request (MBA Relay Request 17), written while Request 16 is live (Dec 9, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here. Add each later change for Request 17 as its own step (CN-447 added MyMISMO's relay request 30, Stop Waiting in Head to Head, Dec 9, 2026; CN-467 added MyMISMO's relay request 31, remove check-ins and Send to Meeting Tracker, Dec 11, 2026; CN-469 added MyMISMO's relay request 32, summit survey alerts sent to phones at their approved time, Dec 11, 2026).",
+  "about": "The IT request for the NEXT relay request (MBA Relay Request 17), written while Request 16 is live (Dec 9, 2026). When the Monday relay job in GitMISMO/mismo-connections (tools/relay-monday.mjs) freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here. Add each later change for Request 17 as its own step (CN-447 added MyMISMO's relay request 30, Stop Waiting in Head to Head, Dec 9, 2026; CN-467 added MyMISMO's relay request 31, remove check-ins and Send to Meeting Tracker, Dec 11, 2026; CN-469 added MyMISMO's relay request 32, summit survey alerts sent to phones at their approved time, Dec 11, 2026; Jonna's three Dec 5 questions for MBA IT, never asked in Requests 15 or 16, added Dec 11, 2026).",
   "request": 17,
   "requestedBy": "Jonna Critchley",
   "requests": "A code update (MyMISMO: Head to Head's new Stop Waiting button, POST /mymismo/trivia/h2h/cancel; and Attendance Now's Remove and Send to Meeting Tracker, POST /mymismo/scan/checkins/remove, POST /mymismo/scan/checkins/send and GET /mymismo/scan/checkins/sent; and summit survey alerts sent to phones at their approved time, in the existing 5-minute run). No new settings.",
@@ -10,6 +10,18 @@
     {
       "heading": "Replace the code",
       "replaceCode": true
+    },
+    {
+      "heading": "Three questions (just answer them in your reply; nothing to change)",
+      "blocks": [
+        {
+          "bullets": [
+            "Are mismo-save-relay's CloudWatch logs still kept for 90 days?",
+            "Is a copy of the function's settings (its environment values, memory, timeout, concurrency and the two schedules) kept anywhere outside AWS, in case they ever need to be set again? If so, where?",
+            "Does MBA IT keep a backup of the Lambda function itself, beyond the code we keep in GitHub?"
+          ]
+        }
+      ]
     }
   ],
   "enables": "A MyMISMO player can stop a Head to Head game that is still waiting for an opponent. Until this is deployed, the app answers that stopping a game isn't switched on yet. Facilitators and staff can also remove scans and send a session's attendance to Meeting Trackers; until then those actions wait on the phone. Survey alerts approved in MISMO Media reach phones at their set time on their own; until then the MISMO team presses Send to Phones at the time.",
@@ -17,6 +29,6 @@
   "verifyAfter": "POST https://api.resources.mismo.org/mymismo/trivia/h2h/cancel with no sign-in should answer 401 (not 404 NOT_FOUND). POST https://api.resources.mismo.org/mymismo/scan/checkins/remove and /scan/checkins/send with no sign-in should answer 401, and GET /mymismo/scan/checkins/sent?summit=nola should answer 401 (not 404 NOT_FOUND).",
   "rollbackAfter": "Nothing to undo outside the code: games already cancelled stay cancelled and are ignored by the older code's matching only if it checks the status, so roll back only if needed.",
   "summary": "Code update to mismo-save-relay (MyMISMO Head to Head Stop Waiting: POST /mymismo/trivia/h2h/cancel; no new settings); MyMISMO Attendance Now Remove and Send to Meeting Tracker (POST /mymismo/scan/checkins/remove and /send, GET /mymismo/scan/checkins/sent); MyMISMO summit survey alerts at their approved time (existing 5-minute run)",
-  "returnAlso": "",
+  "returnAlso": "the answers to the three questions",
   "sentSeparately": []
 }
