@@ -3844,10 +3844,15 @@ const mm14unb64u = s => Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '
 const mm14key = endpoint => createHash('sha256').update('mymismo-push:' + endpoint).digest('hex').slice(0, 16);
 
 /* --- Web Push, by hand: RFC 8291 (message encryption) and RFC 8292 (VAPID) --- */
-function mm14vapid() {
-  const pub = process.env.MYMISMO_VAPID_PUBLIC || '', d = process.env.MYMISMO_VAPID_PRIVATE || '';
-  const p = mm14unb64u(pub);
-  if (p.length !== 65 || p[0] !== 4 || mm14unb64u(d).length !== 32) return null;
+export function mm14vapid() {
+  const pub = process.env.MYMISMO_VAPID_PUBLIC || '';
+  /* A private key whose first byte is 0 can come out 31 bytes (or fewer) long from the key command; it is the same key with
+     the leading zero dropped, so put the zeros back (Dec 13, 2026: this switched push off in about 1 run in 100 of the tests,
+     and may be why push stayed off after MBA Relay Request 14's setup). */
+  let dk = mm14unb64u(process.env.MYMISMO_VAPID_PRIVATE || '');
+  if (dk.length >= 28 && dk.length < 32) dk = Buffer.concat([Buffer.alloc(32 - dk.length), dk]);
+  const d = mm14b64u(dk), p = mm14unb64u(pub);
+  if (p.length !== 65 || p[0] !== 4 || dk.length !== 32) return null;
   return { pub, key: createPrivateKey({ key: { kty: 'EC', crv: 'P-256', d, x: mm14b64u(p.subarray(1, 33)), y: mm14b64u(p.subarray(33)) }, format: 'jwk' }) };
 }
 function mm14jwt(audience, v, now) {
