@@ -4362,6 +4362,39 @@ async function mm34error(event, proj, headers) {
   return respond(w ? 200 : 502, w ? { ok: true } : { error: 'UNAVAILABLE' });
 }
 
+/* Relay request 35 (Jonna, Dec 13, 2026, CN-496 and CN-501: "why are these not being done automatically?"; the same as
+ * MyMISMO's page errors, request 34, for every other tool): POST /<project>/errors { page, msg, src, line, col, ver }, no
+ * sign-in, from the project's own origin only, 30 an hour per address. Saved to that project's own repository,
+ * health/errors.json { updated, errors: [{ sig, page, msg, src, line, col, ver, first, last, count }] }, cleaned the same
+ * way (emails and long numbers blanked, no query strings, no address or device kept), 14 days, 300 rows, a kind seen in
+ * the last hour only counted in memory. Off unless the project says "pageErrors": true in projects.json. MyMISMO keeps
+ * its own route (request 34). */
+const pe35recent = new Map();
+async function pe35error(event, proj, headers) {
+  const raw = (await projects())[proj.key]; if (!raw || raw.pageErrors !== true) return respond(404, { error: 'NOT_FOUND' });
+  if (headers['origin'] !== proj.origin) return respond(403, { error: 'ORIGIN' });
+  if (String(event.body || '').length > 4096) return respond(413, { error: 'TOO_LARGE' });
+  const parsed = parseBody(event, 4096); if (parsed.error) return parsed.error;
+  const b = parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body) ? parsed.body : {};
+  const now = Date.now();
+  if (!mmAllowed('err:' + proj.key, mmIp(event), 30, now)) return respond(429, { error: 'TOO_MANY' });
+  const e = mm34clean(b); if (!e) return respond(400, { error: 'INVALID' });
+  const k = proj.key + ':' + e.sig, seen = pe35recent.get(k);
+  if (seen && now - seen < 3_600_000) return respond(200, { ok: true });
+  pe35recent.set(k, now); if (pe35recent.size > 4000) pe35recent.clear();
+  const w = await updateRepoJson(proj.repo, proj.branch || 'main', MM34_FILE, d => {
+    const keep = now - MM34_DAYS * 864e5;
+    d.errors = (Array.isArray(d.errors) ? d.errors : []).filter(x => x && Date.parse(x.last) > keep);
+    const row = d.errors.find(x => x.sig === e.sig), iso = new Date(now).toISOString();
+    if (row) { row.last = iso; row.count = (+row.count || 0) + 1; row.ver = e.ver || row.ver; }
+    else d.errors.push({ ...e, first: iso, last: iso, count: 1 });
+    d.errors.sort((a, b2) => String(b2.last).localeCompare(String(a.last))); d.errors = d.errors.slice(0, MM34_MAX); d.updated = iso;
+    return d;
+  }, 'Page error (' + proj.key + ')').catch(() => null);
+  if (!w) pe35recent.delete(k);
+  return respond(w ? 200 : 502, w ? { ok: true } : { error: 'UNAVAILABLE' });
+}
+
 /* Relay request 29, part 2: starred-session counts for the MISMO team (Jonna, Dec 8, 2026: "I'd like to see in the stats
  * on sessions that are starred, who've had the most, who had the least").
  *   POST /mymismo/stars { summit, device, ids }   (no sign-in) -> { ok }
@@ -6561,6 +6594,10 @@ async function route(event, context) {
     const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
     if (method !== 'GET' && method !== 'POST') return respond(405, { error: 'METHOD' });
     return mm15Staff(method, event, mm, headers);
+  }
+  if (proj && proj.key !== MM_PROJECT && subPath === '/errors') {   /* relay request 35: page errors from any other tool */
+    if (method !== 'POST') return respond(405, { error: 'METHOD' });
+    return pe35error(event, proj, headers);
   }
   if (proj && proj.key === MM_PROJECT && subPath === '/errors') {   /* relay request 34: MyMISMO page errors */
     const mm = await mmConfig(proj).catch(() => null); if (!mm) return respond(404, { error: 'NOT_FOUND' });
