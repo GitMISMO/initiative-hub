@@ -1,0 +1,19 @@
+{
+  "requestedBy": "Jonna Critchley",
+  "function": "mismo-save-relay (AWS Lambda), in the MISMO production account",
+  "neededBy": "Before the Winter Summit",
+  "about": "The IT request for the NEXT relay request (MBA Relay Request 18), written while Request 17 is with MBA IT (sent Dec 14, 2026). When the Monday relay job freezes a new request whose number matches \"request\" here, it moves this file to it-request.json in the same commit, then builds the Word document. Same fields and plain words as it-request.json; the commit, fingerprint, date, rollback and links come from LIVE.json, never from here. Add each later change for Request 18 as its own step (CN-598: the points link's signed code and name lookup, Dec 15, 2026).",
+  "request": 18,
+  "requests": "A code update (the CMSP and AMSP points page: POST /forms/points/sign, called by the points Power Automate flow, and POST /forms/points/whois, called by the points page, so the application can be filled in with the name, title and company on record for the address MISMO emailed the link to). No new settings.",
+  "intro": "One thing: a code update to mismo-save-relay. The one-page CMSP and AMSP points check and application can fill in a person's first name, last name, title and company from MISMO's records, but only for the email address MISMO itself sent the points link to. The points email flow asks the relay for a signed code for that address (POST /forms/points/sign, accepted only with the same MAIL_FLOW_SECRET the relay already sends the mail flow) and adds it to the link. The page sends the code to POST /forms/points/whois, which answers only first, last, title and company (or nothing), never the email, for no one who typed an address on the page. Read-only on Member 360's and the CMS's data; nothing is stored. It stays switched off until a reviewed change to projects.json turns it on.",
+  "steps": [
+    {
+      "heading": "Replace the code",
+      "replaceCode": true
+    }
+  ],
+  "enables": "The points page fills in name, title and company for people who open the emailed link. Until this is live, and until the points flow sends the code, the page shows those fields empty and people type them as today.",
+  "reaches": "Nothing new outside GitHub: the relay's existing GitHub key already reads member-360-data and cms-data. No new AWS setting: it uses AUTH_SECRET and MAIL_FLOW_SECRET, both already set.",
+  "verifyAfter": "POST https://api.resources.mismo.org/forms/forms/points/whois with an empty body should answer 404 NOT_FOUND (it is off until projects.json turns it on), which shows the new code is running.",
+  "rollbackAfter": "Nothing to undo outside the code: it is off and stores nothing."
+}

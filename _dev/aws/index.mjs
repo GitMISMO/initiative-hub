@@ -421,13 +421,15 @@ async function projectConfig(key) {
   return { key, repo: p.repo, branch: p.branch || 'main', origin: p.origin, writable, readable, ask: p.ask === true, askMaxTokens: askTokensOf(p.askMaxTokens), guestLinks: p.guestLinks === true, turnstile: p.turnstile === true, groupPolls: p.groupPolls === true, formOrigins, membersOnly, history: p.history === true,
     checks: ['log', 'enforce', 'off'].includes(p.checks) ? p.checks : 'log', askPerDay: Number(p.askPerDay) >= 1 ? Math.floor(Number(p.askPerDay)) : 60,
     signupForms: Array.isArray(p.signupForms) ? p.signupForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)) : null,
-    passForms: Array.isArray(p.passForms) ? p.passForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)).slice(0, 60) : [] };
+    passForms: Array.isArray(p.passForms) ? p.passForms.filter(f => typeof f === 'string' && /^[a-z0-9-]{1,40}$/.test(f)).slice(0, 60) : [],
+    pointsWhois: p.pointsWhois === true };   /* MBA Relay Request 18 (CN-598): the points link's signed code and name lookup */
 }
 
 /* Relay request 11: the public forms that may be sent from a website the project lists in formOrigins. */
 const FORM_ROUTES = { 'glossary-data': ['/suggestions/submit'], 'hub-requests': ['/ideas/submit', '/ideas/attach'], 'marketing-hq': ['/signups/submit'] };
 function fromListedSite(proj, subPath, origin) {
   if (proj && proj.passForms && proj.passForms.length && subPath === '/forms/pass') return !!origin && proj.formOrigins.includes(origin);   /* relay request 14 */
+  if (proj && proj.pointsWhois && subPath === '/forms/points/whois') return !!origin && proj.formOrigins.includes(origin);   /* MBA Relay Request 18 */
   return !!proj && !!origin && (FORM_ROUTES[proj.key] || []).includes(subPath) && proj.formOrigins.includes(origin);
 }
 
@@ -6430,6 +6432,98 @@ function formPassCheck(event, proj) {
   return respond(200, { ok: true, form });
 }
 
+/* =====================================================================================
+ * POINTS LINK LOOKUP (MBA Relay Request 18; CN-598, approved by Jonna Dec 15, 2026, for CN-591)
+ * The one-page CMSP and AMSP points check and application fills in a person's name, title and company from MISMO's
+ * records, but only for the address MISMO itself emailed the points link to. Two routes on a project that has
+ * "pointsWhois": true in projects.json (off, answering 404, until then):
+ *   POST /{project}/forms/points/sign   { email }   from the points Power Automate flow only: the header X-MISMO-Flow must
+ *        equal MAIL_FLOW_SECRET (the secret the relay already sends the mail flow). Answers { code }: base64url of
+ *        {"e": email, "x": expiry 14 days on}, a dot, and an HMAC-SHA256 of that part with a key made from AUTH_SECRET
+ *        for "points-link" only. The flow adds &c=<code> to the emailed link.
+ *   POST /{project}/forms/points/whois  { code }    from the points page (no sign-in; the project's own site or its
+ *        formOrigins; 30 an hour per address). Checks the signature and expiry, takes the email from the code, and answers
+ *        { first, last, title, company } from Member 360's people list (data/peoplelist), then the webinar
+ *        registrations (data/engage-webreg), then the CMS's individual people (data/db-ind-people), first source that
+ *        has the email; {} when none. Never for an email typed on the page, never the email itself, nothing stored.
+ * Read only: member-360-data and cms-data are never written. No new AWS setting.
+ * ===================================================================================== */
+const PL_TTL_MS = 14 * 86_400_000, PL_PER_IP = 30;
+const plSeen = new Map();
+const plKey = () => createHmac('sha256', String(process.env.AUTH_SECRET || '')).update('mismo-resources:points-link-v1').digest();
+const plSig = part => b64url(createHmac('sha256', plKey()).update(part).digest());
+const plEmail = v => { const e = String(v || '').trim().toLowerCase(); return e.length <= 254 && /^[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+$/.test(e) ? e : ''; };
+function pointsSign(event, proj, headers) {
+  if (!process.env.AUTH_SECRET || !process.env.MAIL_FLOW_SECRET) return respond(500, { error: 'NOT_SET_UP' });
+  const got = createHash('sha256').update(String(headers['x-mismo-flow'] || '')).digest(), want = createHash('sha256').update(process.env.MAIL_FLOW_SECRET).digest();
+  if (!headers['x-mismo-flow'] || !timingSafeEqual(got, want)) return respond(403, { error: 'FLOW_ONLY' });
+  const parsed = parseBody(event, 2048); if (parsed.error) return parsed.error;
+  const email = plEmail(parsed.body && parsed.body.email); if (!email) return respond(400, { error: 'EMAIL' });
+  const part = b64url(JSON.stringify({ e: email, x: Date.now() + PL_TTL_MS }));
+  return respond(200, { code: `${part}.${plSig(part)}` });
+}
+const plNorm = x => String(x || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+function plSplit(name) { const n = plNorm(name), i = n.lastIndexOf(' '); return i < 0 ? { first: n, last: '' } : { first: n.slice(0, i), last: n.slice(i + 1) }; }
+async function plPieces(proj, base) {   /* the index and its pieces, only when every piece matches */
+  const idx = await readFile(proj.repo, proj.branch || 'main', `data/${base}.json`);
+  if (idx.status !== 200 || !idx.data) return null;
+  const d = idx.data.doc || idx.data;
+  if (!d.pieces) return Array.isArray(d.companies) ? d.companies : null;
+  const parts = await Promise.all(Array.from({ length: Number(d.pieces.n) || 0 }, (_, i) => readFile(proj.repo, proj.branch || 'main', `data/${base}-${i}.json`)));
+  let out = [];
+  for (let i = 0; i < parts.length; i++) {
+    const x = parts[i].data && (parts[i].data.doc || parts[i].data);
+    if (parts[i].status !== 200 || !x || x.ver !== d.pieces.ver || x.i !== i) return null;
+    try { out = out.concat(JSON.parse(x.companiesPacked)); } catch { return null; }
+  }
+  return out;
+}
+async function pointsLookup(email) {
+  let m360 = null, orgs = {};
+  try { m360 = await projectConfig('member-360'); } catch { m360 = null; }
+  if (m360) {
+    const list = await plPieces(m360, 'peoplelist').catch(() => null);
+    for (const c of list || []) {
+      if (c && c.k) orgs[c.k] = c.n;
+      for (const p of (c && c.p) || []) if (Array.isArray(p) && String(p[2] || '').trim().toLowerCase() === email) {
+        const nm = plSplit(p[0]); return { ...nm, title: plNorm(p[1]), company: plNorm(c.n) };
+      }
+    }
+    const web = await readFile(m360.repo, m360.branch || 'main', 'data/engage-webreg.json').catch(() => null);
+    const rows = web && web.status === 200 && web.data && ((web.data.doc || web.data).rows || []);
+    for (const r of rows || []) if (Array.isArray(r) && String(r[5] || '').trim().toLowerCase() === email) {
+      const nm = plSplit(r[3]); return { ...nm, title: plNorm(r[4]), company: plNorm(orgs[r[2]] || '') };
+    }
+  }
+  let cms = null;
+  try { cms = await projectConfig('cms'); } catch { cms = null; }
+  if (cms) {
+    const ind = await readFile(cms.repo, cms.branch || 'main', 'data/db-ind-people.json').catch(() => null);
+    for (const p of Object.values((ind && ind.status === 200 && ind.data && (ind.data.docs || {})) || {})) {
+      if (p && (String(p.email || '').trim().toLowerCase() === email || (p.formerEmails || []).some(f => String(f).trim().toLowerCase() === email))) return { first: plNorm(p.first), last: plNorm(p.last), title: plNorm(p.title), company: plNorm(p.company) };
+    }
+  }
+  return {};
+}
+async function pointsWhois(event, proj, headers) {
+  const origin = headers['origin'];
+  if (origin !== proj.origin && !fromListedSite(proj, '/forms/points/whois', origin)) return respond(403, { error: 'ORIGIN', message: 'This only works from MISMO’s own site.' });
+  if (!process.env.AUTH_SECRET) return respond(500, { error: 'NOT_SET_UP' });
+  const parsed = parseBody(event, 2048); if (parsed.error) return parsed.error;
+  const code = parsed.body && typeof parsed.body.code === 'string' ? parsed.body.code : '';
+  const now = Date.now(), ip = callerIp(event);
+  const mine = (plSeen.get(ip) || []).filter(t => now - t < 3_600_000);
+  if (mine.length >= PL_PER_IP) return respond(429, { error: 'RATE_LIMITED', message: 'Too many just now. Please try again in a little while.' });
+  mine.push(now); plSeen.set(ip, mine);
+  const m = code.match(/^([A-Za-z0-9_-]{8,600})\.([A-Za-z0-9_-]{43})$/);
+  if (!m || !timingSafeEqual(Buffer.from(m[2]), Buffer.from(plSig(m[1])))) return respond(200, {});
+  let c; try { c = JSON.parse(b64urlDecode(m[1])); } catch { return respond(200, {}); }
+  const email = plEmail(c && c.e);
+  if (!email || !(Number(c.x) > now)) return respond(200, {});
+  const out = await pointsLookup(email).catch(() => ({}));
+  return respond(200, out.first || out.last ? { first: out.first || '', last: out.last || '', title: out.title || '', company: out.company || '' } : {});
+}
+
 export async function handler(event, context) {
   try { return await route(event, context); }
   catch (e) {
@@ -6537,6 +6631,10 @@ async function route(event, context) {
   if (method === 'POST' && (subPath === '/forms/pass' || subPath === '/forms/pass/check')) {   /* relay request 14: form passes */
     if (!proj || !proj.passForms.length) return respond(404, { error: 'NOT_FOUND' });
     return subPath === '/forms/pass' ? formPassIssue(event, proj, headers) : formPassCheck(event, proj);
+  }
+  if (method === 'POST' && (subPath === '/forms/points/sign' || subPath === '/forms/points/whois')) {   /* MBA Relay Request 18: the points link's code */
+    if (!proj || !proj.pointsWhois) return respond(404, { error: 'NOT_FOUND' });
+    return subPath === '/forms/points/sign' ? pointsSign(event, proj, headers) : pointsWhois(event, proj, headers);
   }
   if (method === 'POST' && subPath === '/signups/submit') {   /* relay request 13: MISMO Media's public forms, guarded */
     if (!proj || proj.key !== SU_PROJECT) return respond(404, { error: 'NOT_FOUND' });
