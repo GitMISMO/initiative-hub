@@ -9,8 +9,10 @@ every serious bug on this project so far.
 ## Automated — run before any push that touches the relay
 
 ```
-cd _dev/aws && node test-relay.mjs && node test-readable.mjs && node test-github-reads.mjs
+cd _dev/aws && for t in test-*.mjs; do node "$t" || break; done && node run-suites-in-s3.mjs
 ```
+
+That is every suite, then the checks again with MyMISMO's S3 store on; Save Relay Checks runs the same on every change.
 
 `test-github-reads.mjs` covers how the relay reads GitHub: `If-None-Match` and 304s, the
 one retry, answering from the last good copy when GitHub refuses (and when it must not:
@@ -19,7 +21,7 @@ and the admin panel opening while the allowance is spent. It simulates GitHub's 
 so like the others it never leaves the machine. The rest of this section is about
 `test-relay.mjs`.
 
-58 cases, GitHub mocked. Everything must pass. The suite covers:
+GitHub is mocked. Everything must pass. `test-relay.mjs` covers:
 
 - **Cross-project isolation** — a Glossary key refused on the Hub and the reverse, each
   project's origin refused on the other, and a Glossary request proven to touch only the

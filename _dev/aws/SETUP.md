@@ -1,5 +1,11 @@
 # Save relay — setup for both projects
 
+> **History, not today's setup (noted Dec 27, 2026).** This is the guide the relay was first stood up from, for the Hub and
+> the Glossary. Today it serves every MISMO tool, also uses Amazon S3 (MyMISMO's busy files), and only MBA IT changes it in
+> AWS, from a numbered relay request. For today's settings, sign-in accounts and how a change goes live, read
+> `relay-requests/RELAY-GUIDE.md` in GitMISMO/mismo-connections. Don't follow the steps or numbers below to change the
+> live function.
+
 One AWS Lambda serves **both** the Initiative Hub and the Business Glossary. It holds the
 single GitHub token, and nobody editing either site ever handles one.
 
