@@ -3505,7 +3505,8 @@ async function mmFeed(proj) {
     for (const p of Array.isArray(s.people) ? s.people : []) {
       const e = mmStr(p && p.e, 254).toLowerCase(); if (!mmEmailOk(e)) continue;
       people.set(e, { first: mmStr(p.first, 60), last: mmStr(p.last, 60), company: mmStr(p.company, 120), title: mmStr(p.title, 120),
-        reg: (Array.isArray(p.reg) ? p.reg : []).map(x => mmStr(x, 12)).filter(x => /^\d{4,12}$/.test(x)).slice(0, 5) });   /* relay request 17: registration numbers (CN-055) */
+        reg: (Array.isArray(p.reg) ? p.reg : []).map(x => mmStr(x, 12)).filter(x => /^\d{4,12}$/.test(x)).slice(0, 5),   /* relay request 17: registration numbers (CN-055) */
+        fmt: MM36_FMT.test(String(p.fmt || '')) ? String(p.fmt) : '' });   /* relay request 36 (MBA Relay Request 18): in person, virtual or both, from the registration */
     }
     /* Summit HQ's list has MISMO staff twice: their registration (with their title) and the staff roster (just "MISMO").
        The roster entry still signs in, as the same person as their registration, and isn't listed a second time. */
@@ -3517,7 +3518,10 @@ async function mmFeed(proj) {
     }
     const ids = new Map(); for (const [e, p] of people) if (!p.dir) ids.set(mmIdOf(id, e), p);   /* relay request 15: the whole registration list is the directory */
     const byReg = new Map(); for (const p of people.values()) for (const x of p.reg || []) if (!byReg.has(x)) byReg.set(x, p);   /* relay request 17: name tag lookups */
-    summits[id] = { name: mmStr(s.name, 120), first: mmStr(s.first, 10), last: mmStr(s.last, 10), people, ids, byReg };
+    /* relay request 36: each attendee id's registration type, the roster entry taking its registration's */
+    for (const p of people.values()) if (p.dir && people.has(p.dir)) people.get(p.dir).fmt = mm36Join(people.get(p.dir).fmt, p.fmt);
+    const fmtOf = new Map(); for (const [e, p] of people) if (!p.dir) fmtOf.set(mmIdOf(id, e), p.fmt);
+    summits[id] = { name: mmStr(s.name, 120), first: mmStr(s.first, 10), last: mmStr(s.last, 10), people, ids, byReg, fmtOf };
   }
   mmFeedCache.at = now; mmFeedCache.value = { summits };
   return mmFeedCache.value;
@@ -3540,6 +3544,12 @@ function mmWho(headers) {
   if (t.error || t.kind !== 'mymismo-attendee' || !MM_ID.test(String(t.sub)) || !MM_SUMMIT.test(String(t.s))) return { error: respond(401, { error: 'SIGN_IN', message: 'Please sign in again.' }) };
   return { id: t.sub, summit: t.s, email: t.e, name: t.n, review: t.rv === 1 };
 }
+/* relay request 36 (Amy Moses via Jonna, Dec 29, 2026: "can that please indicate where they are a virtual or in-person
+   attendee?"): Summit HQ's attendee list says how each person registered, in person, virtual or both; the directory passes
+   it on as `format`, and nothing else about the registration. */
+const MM36_FMT = /^(in-person|virtual|both)$/;
+/* one person on two registrations (a folded MISMO duplicate): in person and virtual make both */
+const mm36Join = (x, y) => !x ? (y || '') : !y || x === y ? x : 'both';
 function mmPublic(id, p) {
   return { id, name: mmStr(p.name, 120), title: mmStr(p.title, 120), company: mmStr(p.company, 120), about: mmStr(p.about, 600), linkedin: mmStr(p.linkedin, 200),
     website: mmStr(p.website, 200), phone: mmStr(p.phone, 30), email: p.showEmail === true ? mmStr(p.contactEmail, 254) : '', photo: Number(p.photo) || 0, joined: true };
@@ -3686,8 +3696,9 @@ async function mmSigned(method, subPath, event, proj, headers) {
     if (subPath === '/att/me') return respond(200, { me: mmMe(who.id, mine, who.email) });
     if (subPath === '/att/directory') {   /* relay request 15: every registrant (name, title, company), with the profile they filled in if they did */
       const feed = await mmFeed(proj), s = !feed.error && feed.summits[who.summit], people = [], seen = new Set([who.id]);
-      for (const [id, p] of Object.entries(ppl.docs)) { seen.add(id); if (p && p.hidden !== true && id !== who.id) people.push(mmPublic(id, p)); }
-      if (s) for (const [id, p] of s.ids) if (!seen.has(id)) people.push({ id, name: `${p.first} ${p.last}`.trim(), title: p.title, company: p.company, about: '', linkedin: '', website: '', phone: '', email: '', photo: 0, joined: false });
+      const fmt = id => (s && s.fmtOf && s.fmtOf.get(id)) || '';   /* relay request 36: in person, virtual or both */
+      for (const [id, p] of Object.entries(ppl.docs)) { seen.add(id); if (p && p.hidden !== true && id !== who.id) people.push({ ...mmPublic(id, p), format: fmt(id) }); }
+      if (s) for (const [id, p] of s.ids) if (!seen.has(id)) people.push({ id, name: `${p.first} ${p.last}`.trim(), title: p.title, company: p.company, about: '', linkedin: '', website: '', phone: '', email: '', photo: 0, joined: false, format: p.fmt || '' });
       if (who.review) {   /* the app reviewers only ever see MISMO's chosen contacts */
         const rv = await mm15Review().catch(() => null), ok = new Set((rv ? rv.contacts : []).map(e => mmIdOf(who.summit, e)));
         people.splice(0, people.length, ...people.filter(x => ok.has(x.id)));
